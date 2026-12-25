@@ -73,7 +73,7 @@ Don't want to compile from source? Grab the pre-built binaries directly from the
 Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, `FORMAT UNIT`, `MODE SELECT`) are standardized across operating systems, native ports sharing the same UI layout, icons, bilingual interface, and Monty Python Easter egg are planned in this repository:
 * **`/macos`** — Native Cocoa / Objective-C / IOKit *(Available now)*
 * **/windows** — Native Win32 C (IOCTL_SCSI_PASS_THROUGH_DIRECT, zero external dependencies) *(Available now)*
-* **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` * **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`, tested on openSUSE) *(Planned)* `/sys/class/scsi_host`, tested on Debian 13 * **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`, tested on openSUSE) *(Planned)* openSUSE) *(1-Click Installer available now)*
+* **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`, tested on Debian 13 & openSUSE) *(1-Click Installer available now)*
 
 
 ## ⚠️ Disclaimer / Haftungsausschluss
