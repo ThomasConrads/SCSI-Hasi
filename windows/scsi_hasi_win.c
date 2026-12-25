@@ -450,7 +450,20 @@ static DWORD WINAPI workerThreadProc(LPVOID lp) {
             BYTE* zero = (BYTE*)calloc(1, 1024 * 1024);
             DWORD bw = 0;
             ULONGLONG total = 0;
-            while (WriteFile(h, zero, 1024 * 1024, &bw, NULL) && bw > 0) total += bw;
+            int lastPct = -1;
+            while (WriteFile(h, zero, 1024 * 1024, &bw, NULL) && bw > 0) {
+                total += bw;
+                if (wa->dev.sizeBytes > 0) {
+                    int pct = (int)((total * 100ULL) / wa->dev.sizeBytes);
+                    if (pct > 100) pct = 100;
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        wchar_t pmsg[128];
+                        swprintf(pmsg, 128, L"Zero-Fill (0x00): %d%% (%llu / %llu MB)...", pct, total / 1048576ULL, wa->dev.sizeBytes / 1048576ULL);
+                        setStatus(pmsg);
+                    }
+                }
+            }
             free(zero);
             CloseHandle(h);
             swprintf(g_workerMsg, 256, tr(L"Zero-Fill abgeschlossen (%llu MB mit 0x00 beschrieben).", L"Zero-Fill finished (%llu MB written with 0x00)."), total / (1024 * 1024));
