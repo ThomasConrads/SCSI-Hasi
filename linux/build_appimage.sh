@@ -29,7 +29,7 @@ EOR
 chmod +x AppDir/AppRun
 
 if [ ! -f appimagetool-x86_64.AppImage ]; then
-    wget -q "https://github.com"
+    wget -q "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
     chmod +x appimagetool-x86_64.AppImage
 fi
 ARCH=x86_64 ./appimagetool-x86_64.AppImage --appimage-extract-and-run AppDir SCSI-Hasi-x86_64.AppImage
