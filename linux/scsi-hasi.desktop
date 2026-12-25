@@ -1,8 +1,0 @@
-[Desktop Entry]
-Name=SCSI-Hasi
-Comment=Universal SCSI Bus Manager & Raw Pass-Through Utility
-Exec=pkexec /usr/local/bin/scsi-hasi
-Icon=scsi-hasi
-Terminal=false
-Type=Application
-Categories=System;HardwareSettings;Utility;

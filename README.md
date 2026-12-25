@@ -1,8 +1,8 @@
-# 🐰 SCSI-Hasi — Universal SCSI Bus Manager (macOS · Windows · Linux)
+# 🐰 SCSI-Hasi — Universal SCSI Bus Manager for macOS
 
 <img src="screenshots/SCSI-Hasi.png" width="128" align="right" alt="SCSI-Hasi Icon">
 
-**SCSI-Hasi** is a native Universal SCSI Bus Manager (`x86_64` + `arm64`) inspired by classic Mac OS tools like *SCSIProbe* and *FWB Hard Disk ToolKit*. It brings live SCSI bus probing, hardware bus resets, volume mounting, SyQuest/Zip/Jaz ejection, HDD spin-down, partitioning, formatting with FWB-style desktop volume icons, low-level zero-filling (`0x00`), raw SCSI CDB pass-through (`FORMAT UNIT 0x04`, `MODE SELECT 0x15`), 1:1 raw imaging (`Backup .img` & `Restore .img/.hda` for BlueSCSI/ZuluSCSI), and read benchmarking to modern macOS (Sonoma / Sequoia / Tahoe & older Intel/Apple Silicon Macs), Windows, and Linux.
+**SCSI-Hasi** is a native Universal macOS utility (`x86_64` + `arm64`) inspired by classic Mac OS tools like *SCSIProbe* and *FWB Hard Disk ToolKit*. It brings live SCSI bus probing, hardware bus resets, volume mounting, SyQuest/Zip/Jaz ejection, HDD spin-down, partitioning, formatting with FWB-style desktop volume icons, low-level zero-filling (`0x00`), raw SCSI CDB pass-through (`FORMAT UNIT 0x04`, `MODE SELECT 0x15`), 1:1 raw imaging (`Backup .img` & `Restore .img/.hda` for BlueSCSI/ZuluSCSI), and read benchmarking to modern macOS (Sonoma / Sequoia / Tahoe & older Intel/Apple Silicon Macs).
 
 *(Deutsche Beschreibung weiter unten / German description below)*  
 *"Hasi" is a German term of endearment for a cute little bunny, often used for loved ones — plus it makes a catchy rhyme with "SCSI" (pronounced "scuzzy")!*
@@ -16,7 +16,7 @@
 * **Universal Bus Discovery:** Detects parallel SCSI HBAs (`IOSCSIParallelInterfaceController` — ATTO ExpressPCI UL4/UL5, Adaptec, LSI/Symbios) as well as SAS, FireWire-SBP2, and USB-to-SCSI bridges (`IOSCSIPeripheralDeviceNub`).
 * **ATTO UL4/UL5 Hot-Plug Rescan & Reset:** Cleanly unmounts active volumes and uses native IOKit probe bitmasks (`0xFF7F0001` / `0xFF7F0002`) to scan and reset SCSI targets without rebooting.
 * **Expandable Partition Tree & Inspector:** Displays whole disks (`diskX`) alongside all child partitions (`diskXsY`), volume names, mount status, and sizes — double-click any device to inspect SCSI Inquiry details and hardware write-protect status.
-* **Mount, Unmount & SyQuest/HDD Eject / Spin-Down:** Sends `diskutil eject` plus native SCSI `START STOP UNIT` (`CDB 0x1B`) to eject SyQuest/Zip/Jaz cartridges (`LoEj=1`) or spin down enterprise hard drives (`Start=0`).
+* **Mount, Unmount & SyQuest/HDD Eject / Spin-Down:** Sends `diskutil eject` plus native SCSI `START STOP UNIT` (`CDB 0x1B`) to eject SyQuest/Zip/Jaz cartridges (`LoEj=1`) or spin down noisy enterprise hard drives (`Start=0`).
 * **Partition & Format (with FWB Desktop Volume Icon Picker):** Supports **Apple Partition Map (APM)**, **GUID (GPT)**, and **MBR** with **HFS+**, **JHFS+**, **APFS**, **FAT32**, **ExFAT**, and optional Linux filesystems (`ext2/3/4`, `reiserfs`, `xfs`, `btrfs` via Homebrew `mkfs.*`). Choose an FWB-style desktop icon (SCSI-Hasi Bunny, Classic SCSI HDD, SyQuest/Zip cartridge, CD-ROM/MO, Standard macOS, or custom `.icns`/image) right inside the dialog.
 * **Low-Level Format (`0x00` & `0x04`) + Universal Raw SCSI Pass-Through:** Byte-accurate sector zero-fill (`0–100%` live progress), hardware SCSI `FORMAT UNIT` (`CDB 0x04` with rotating `[| / - \]` spinner), and `MODE SELECT` (`CDB 0x15`) to clear software write-protect (`SWP`) bits via a one-click Codeless Kext in *Preferences (`⌘,`)*.
 * **1:1 Raw Backup (`.img`), Restore (`.img` / `.hda`) & Speed Benchmark:** Creates and restores bit-exact raw disk images (ideal for **BlueSCSI / ZuluSCSI / RaSCSI** SD-card images) with live `0–100%` progress and measures sequential read throughput in `MB/s` with automatic SCSI bus speed classification.
@@ -40,16 +40,14 @@
 
 ---
 
-## 📦 Ready-to-Run Downloads (Releases)
-Don't want to compile from source? Grab the pre-built binaries directly from the [**Releases**](../../releases) page:
+## 📦 Ready-to-Run Download (Releases)
+Don't want to compile from source? Grab the pre-built macOS Universal binary directly from the [**Releases**](../../releases) page:
 * **macOS (Universal Intel & Apple Silicon):** `SCSI-Hasi-macOS-Universal.zip`
   * *Gatekeeper Note:* Because this free open-source build is not notarized with a paid Apple Developer ID, macOS may show *"App is damaged / unidentified developer"* on first launch. Simply run once in Terminal:
     ```bash
     xattr -cr /Applications/SCSI-Hasi.app
     ```
     or right-click `SCSI-Hasi.app` → **Open**.
-* **Windows (XP x86 & Win 7/10/11 x64):** `SCSI-Hasi-Windows.zip` & `windows/scsi_hasi_win.py`
-* **Linux (x86_64 GTK3 / Python + SG_IO):** `linux/scsi_hasi_linux.py`, 1-Click Installer (`linux/install.sh`) & AppImage Builder (`linux/build_appimage.sh`) — see [`linux/README.md`](linux/README.md)
 
 ---
 
@@ -70,11 +68,11 @@ Don't want to compile from source? Grab the pre-built binaries directly from the
 
 ---
 
-## 🌐 Cross-Platform Implementations
-Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, `FORMAT UNIT`, `MODE SELECT`) are standardized across operating systems, all three ports share the same UI layout, bilingual interface, live byte-progress bars, `[| / - \]` hardware format spinner, BlueSCSI `.hda` support, and Monty Python Easter egg:
-* **`/macos`** — Native Cocoa / Objective-C / IOKit (`SCSI-Hasi.app`, Universal `x86_64` + `arm64`)
-* **`/windows`** — Native Win32 C (`IOCTL_SCSI_PASS_THROUGH_DIRECT`) & Python GUI (`windows/scsi_hasi_win.py`)
-* **`/linux`** — Native C / GTK3 & Python GUI (`linux/scsi_hasi_linux.py` via `SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`)
+## 🗺️ Roadmap: Cross-Platform Ports
+Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, `FORMAT UNIT`, `MODE SELECT`) are standardized across operating systems, native ports sharing the same UI layout, icons, bilingual interface, and Monty Python Easter egg are planned in this repository:
+* **`/macos`** — Native Cocoa / Objective-C / IOKit *(Available now — v1.0)*
+* **`/windows`** — Native Win32 (`IOCTL_SCSI_PASS_THROUGH_DIRECT`, Windows XP x86 & Win 7/10/11 x64) *(Coming soon)*
+* **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`) *(Coming soon)*
 
 ---
 
