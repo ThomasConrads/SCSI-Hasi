@@ -47,7 +47,7 @@ Don't want to compile from source? Grab the pre-built binaries directly from the
     xattr -cr /Applications/SCSI-Hasi.app
     ```
     or right-click `SCSI-Hasi.app` → **Open**.
-* **Windows (XP x86 & Win 7/10/11 x64):** `SCSI-Hasi-Windows.zip` *(Coming soon)*
+* **Windows (XP x86 & Win 7/10/11 x64):** SCSI-Hasi-Windows.zip
 * **Linux (x86_64):** `SCSI-Hasi-Linux-x86_64` *(Coming soon)*
 
 ---
@@ -72,7 +72,7 @@ Don't want to compile from source? Grab the pre-built binaries directly from the
 ## 🗺️ Roadmap: Cross-Platform Ports
 Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, `FORMAT UNIT`, `MODE SELECT`) are standardized across operating systems, native ports sharing the same UI layout, icons, bilingual interface, and Monty Python Easter egg are planned in this repository:
 * **`/macos`** — Native Cocoa / Objective-C / IOKit *(Available now)*
-* **`/windows`** — Native Win32 C (`IOCTL_SCSI_PASS_THROUGH_DIRECT`, zero external dependencies) *(Planned)*
+* **/windows** — Native Win32 C (IOCTL_SCSI_PASS_THROUGH_DIRECT, zero external dependencies) *(Available now)*
 * **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`, tested on openSUSE) *(Planned)*
 
 
