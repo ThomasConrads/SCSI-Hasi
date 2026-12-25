@@ -1686,12 +1686,25 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     BOOL enable = (sender.state == NSControlStateValueOn);
     [[NSUserDefaults standardUserDefaults] setBool:enable forKey:@"LaunchAtLogin"];
     [[NSUserDefaults standardUserDefaults] synchronize];
-    if (@available(macOS 13.0, *)) {
-        SMAppService *svc = [SMAppService mainAppService];
-        if (enable) [svc registerAndReturnError:nil];
-        else [svc unregisterAndReturnError:nil];
+
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/LaunchAgents"];
+    NSString *plistPath = [dir stringByAppendingPathComponent:@"de.thomasconrads.SCSI-Hasi.plist"];
+
+    if (enable) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+        NSDictionary *plist = @{
+            @"Label": @"de.thomasconrads.SCSI-Hasi",
+            @"ProgramArguments": @[@"/usr/bin/open", @"-a", @"/Applications/SCSI-Hasi.app"],
+            @"RunAtLoad": @YES
+        };
+        [plist writeToFile:plistPath atomically:YES];
+        self.statusLabel.stringValue = [self tr:@"Autostart (LaunchAgent) aktiviert." en:@"Launch at login (LaunchAgent) enabled."];
+    } else {
+        [[NSFileManager defaultManager] removeItemAtPath:plistPath error:nil];
+        self.statusLabel.stringValue = [self tr:@"Autostart deaktiviert." en:@"Launch at login disabled."];
     }
 }
+
 
 #pragma mark - About Window & Easter Egg
 

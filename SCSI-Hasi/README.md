@@ -75,6 +75,12 @@ Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, 
 * **`/windows`** — Native Win32 C (`IOCTL_SCSI_PASS_THROUGH_DIRECT`, zero external dependencies) *(Planned)*
 * **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`, tested on openSUSE) *(Planned)*
 
+
+## ⚠️ Disclaimer / Haftungsausschluss
+**USE AT YOUR OWN RISK / NUTZUNG AUF EIGENES RISIKO:**  
+SCSI-Hasi performs low-level storage operations including partitioning, formatting, zero-filling, and raw SCSI CDB pass-through commands (`FORMAT UNIT`, `MODE SELECT`, `START STOP UNIT`). Always verify the selected target device and back up important data before executing write or format operations. The authors accept **no liability** for any data loss, hardware damage, or unintended modifications resulting from the use of this software.
+
+
 ## 📜 License / Lizenz
 Copyright © 2026 **Tom Conrads & Gemini**  
 Licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see [`LICENSE.txt`](LICENSE.txt) for details.
