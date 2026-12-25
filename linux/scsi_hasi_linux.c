@@ -55,6 +55,16 @@ static GtkStatusIcon *g_tray = NULL;
 
 static const char* tr(const char* de, const char* en) { return g_en ? en : de; }
 static void set_status(const char* s) { gtk_label_set_text(GTK_LABEL(g_status), s); }
+static gboolean idle_set_status_cb(gpointer data) {
+    char* msg = (char*)data;
+    if (GTK_IS_LABEL(g_status)) gtk_label_set_text(GTK_LABEL(g_status), msg);
+    free(msg);
+    return FALSE;
+}
+static void set_status_async(const char* msg) {
+    g_idle_add(idle_set_status_cb, strdup(msg));
+}
+
 
 static gboolean pulse_prog(gpointer data) {
     if (!g_busy) return FALSE;
@@ -276,7 +286,39 @@ static gboolean on_worker_finished(gpointer data) {
 
 static gpointer worker_thread_func(gpointer data) {
     WorkerTask* wt = (WorkerTask*)data;
-    if (wt->mode == 1) {
+    if (wt->mode == 0) {
+        char ucmd[128];
+        snprintf(ucmd, sizeof(ucmd), "umount %s* 2>/dev/null", wt->dev.blkDev);
+        int urc = system(ucmd); (void)urc;
+        int fd = open(wt->dev.blkDev, O_WRONLY);
+        if (fd < 0) {
+            snprintf(wt->doneMsg, sizeof(wt->doneMsg), "Zero-Fill failed: cannot open %s", wt->dev.blkDev);
+        } else {
+            void* z = calloc(1, 1024 * 1024);
+            uint64_t written = 0, total = wt->dev.sizeBytes;
+            int lastPct = -1;
+            while (1) {
+                ssize_t w = write(fd, z, 1024 * 1024);
+                if (w <= 0) break;
+                written += (uint64_t)w;
+                if (total > 0) {
+                    int pct = (int)((written * 100) / total);
+                    if (pct > 100) pct = 100;
+                    if (pct != lastPct) {
+                        lastPct = pct;
+                        char pmsg[128];
+                        snprintf(pmsg, sizeof(pmsg), "Zero-Fill (0x00): %d%% (%llu / %llu MB)...",
+                                 pct, (unsigned long long)(written / 1048576ULL), (unsigned long long)(total / 1048576ULL));
+                        set_status_async(pmsg);
+                    }
+                }
+            }
+            fsync(fd);
+            free(z);
+            close(fd);
+            snprintf(wt->doneMsg, sizeof(wt->doneMsg), "Zero-Fill (0x00): 100%% (%llu MB)", (unsigned long long)(written / 1048576ULL));
+        }
+    } else if (wt->mode == 1) {
         uint8_t cdb[6] = {0x04, 0x02, 0, 0, 0, 0}, sense[32] = {0};
         gboolean ok = send_sg_io(wt->dev.sgDev, cdb, 6, SG_DXFER_NONE, NULL, 0, sense, 30000);
         if (ok) {
@@ -288,7 +330,7 @@ static gpointer worker_thread_func(gpointer data) {
                     int pct = ((sb[16] << 8) | sb[17]) * 100 / 65535;
                     char pmsg[128];
                     snprintf(pmsg, sizeof(pmsg), "SCSI FORMAT UNIT (0x04): %d%%...", pct);
-                    g_idle_add((GSourceFunc)gtk_label_set_text, NULL);
+                    set_status_async(pmsg);
                     continue;
                 }
                 break;
