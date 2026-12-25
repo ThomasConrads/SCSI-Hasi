@@ -1,3 +1,4 @@
+
 // SCSI-Hasi — Universal SCSI Bus Manager for macOS
 // Copyright (C) 2026 Tom Conrads & Gemini
 // Licensed under the GNU General Public License v3.0 (GPL-3.0)
@@ -34,6 +35,7 @@
 @property (nonatomic, strong) NSButton *formatBtn;
 @property (nonatomic, strong) NSButton *llFormatBtn;
 @property (nonatomic, strong) NSButton *backupBtn;
+@property (nonatomic, strong) NSButton *restoreBtn;
 @property (nonatomic, strong) NSButton *speedBtn;
 @property (nonatomic, strong) NSButton *resetBtn;
 @property (nonatomic, strong) NSButton *scanBtn;
@@ -47,6 +49,7 @@
 @property (nonatomic, assign) BOOL menuBarMode;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *bsdCache;
 - (void)refreshControllers;
+- (void)setControlsBusy:(BOOL)busy;
 @end
 
 static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
@@ -69,8 +72,12 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     [self setupUI];
     [self setupHotPlugNotifications];
     [self applyAppMode];
+    if (self.menuBarMode) {
+        [self.window orderOut:nil];
+    }
     [self refreshControllers];
 }
+
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
     return !self.menuBarMode;
@@ -80,10 +87,14 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     if (self.menuBarMode) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         if (!self.statusItem) {
-            self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
-            NSImage *icon = [[NSImage imageNamed:NSImageNameApplicationIcon] copy];
-            icon.size = NSMakeSize(22, 22);
-            self.statusItem.button.image = icon;
+            self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+            NSImage *icon = [[NSApp applicationIconImage] copy];
+            if (icon) {
+                icon.size = NSMakeSize(22, 22);
+                self.statusItem.button.image = icon;
+            } else {
+                self.statusItem.button.title = @"🐰";
+            }
         }
         [self rebuildStatusBarMenu];
     } else {
@@ -95,6 +106,9 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         [NSApp activateIgnoringOtherApps:YES];
     }
 }
+
+
+
 
 - (void)rebuildStatusBarMenu {
     if (!self.statusItem) return;
@@ -150,6 +164,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 - (NSString *)tr:(NSString *)de en:(NSString *)en {
     return self.isGerman ? de : en;
 }
+
 - (void)setupHotPlugNotifications {
     self.notifyPort = IONotificationPortCreate(0);
     if (!self.notifyPort) return;
@@ -166,7 +181,6 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
                                      DeviceNotificationCallback, (__bridge void *)self, &_removedIter);
     DeviceNotificationCallback((__bridge void *)self, _removedIter);
 }
-
 - (void)setupUI {
     NSRect frame = NSMakeRect(0, 0, 995, 575);
     self.window = [[NSWindow alloc] initWithContentRect:frame
@@ -228,7 +242,6 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         @{@"id": @"type",   @"width": @150},
         @{@"id": @"bsd",    @"width": @215}
     ];
-
     for (NSDictionary *c in cols) {
         NSTableColumn *col = [[NSTableColumn alloc] initWithIdentifier:c[@"id"]];
         col.width = [c[@"width"] doubleValue];
@@ -236,12 +249,9 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     }
     self.outlineView.outlineTableColumn = self.outlineView.tableColumns[0];
     self.outlineView.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
-
-
     scrollView.documentView = self.outlineView;
     [content addSubview:scrollView];
 
-    // Reihe 1: Mount / Unmount / Eject & Spin-Down / Bus-Scan
     self.mountBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(mountVolumesAction:)];
     self.mountBtn.frame = NSMakeRect(20, 84, 130, 30);
     [content addSubview:self.mountBtn];
@@ -263,28 +273,30 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     self.scanBtn.keyEquivalent = @"\r";
     [content addSubview:self.scanBtn];
 
-    // Reihe 2: Partitionieren / Formatieren / LL-Format / Backup .img / Speed-Test
     self.partBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(partitionSelectedAction:)];
     self.partBtn.frame = NSMakeRect(20, 48, 130, 30);
     [content addSubview:self.partBtn];
 
     self.formatBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(formatSelectedAction:)];
-    self.formatBtn.frame = NSMakeRect(155, 48, 135, 30);
+    self.formatBtn.frame = NSMakeRect(155, 48, 130, 30);
     [content addSubview:self.formatBtn];
 
     self.llFormatBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(lowLevelFormatAction:)];
-    self.llFormatBtn.frame = NSMakeRect(295, 48, 155, 30);
+    self.llFormatBtn.frame = NSMakeRect(290, 48, 150, 30);
     [content addSubview:self.llFormatBtn];
 
     self.backupBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(backupImageAction:)];
-    self.backupBtn.frame = NSMakeRect(705, 48, 115, 30);
+    self.backupBtn.frame = NSMakeRect(590, 48, 115, 30);
     [content addSubview:self.backupBtn];
 
+    self.restoreBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(restoreImageAction:)];
+    self.restoreBtn.frame = NSMakeRect(710, 48, 145, 30);
+    [content addSubview:self.restoreBtn];
+
     self.speedBtn = [NSButton buttonWithTitle:@"" target:self action:@selector(speedTestAction:)];
-    self.speedBtn.frame = NSMakeRect(825, 48, 115, 30);
+    self.speedBtn.frame = NSMakeRect(860, 48, 115, 30);
     [content addSubview:self.speedBtn];
 
-    // Statuszeile & Fortschrittsbalken unten
     self.statusLabel = [NSTextField labelWithString:@""];
     self.statusLabel.font = [NSFont systemFontOfSize:11];
     self.statusLabel.textColor = [NSColor secondaryLabelColor];
@@ -299,6 +311,22 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 
     [self updateLocalization];
     [self.window makeKeyAndOrderFront:nil];
+}
+
+- (void)setControlsBusy:(BOOL)busy {
+    NSArray *btns = @[self.mountBtn, self.unmountBtn, self.ejectBtn, self.partBtn,
+                      self.formatBtn, self.llFormatBtn, self.backupBtn, self.restoreBtn,
+                      self.speedBtn, self.resetBtn, self.scanBtn];
+    for (NSButton *b in btns) {
+        b.enabled = !busy;
+    }
+    if (busy) {
+        self.progressBar.hidden = NO;
+        [self.progressBar startAnimation:nil];
+    } else {
+        [self.progressBar stopAnimation:nil];
+        self.progressBar.hidden = YES;
+    }
 }
 
 - (void)switchToGerman:(id)sender {
@@ -322,8 +350,9 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     self.ejectBtn.title    = [self tr:@"Eject / Spin-Down" en:@"Eject / Spin-Down"];
     self.partBtn.title     = [self tr:@"Partitionieren..." en:@"Partition..."];
     self.formatBtn.title   = [self tr:@"Formatieren..." en:@"Format..."];
-    self.llFormatBtn.title = [self tr:@"LL-Format (00)..." en:@"LL-Format (00)..."];
+    self.llFormatBtn.title = [self tr:@"LL-Format (00/04)..." en:@"LL-Format (00/04)..."];
     self.backupBtn.title   = [self tr:@"Backup .img" en:@"Backup .img"];
+    self.restoreBtn.title  = [self tr:@"Restore .img/.hda" en:@"Restore .img/.hda"];
     self.speedBtn.title    = [self tr:@"Speed-Test" en:@"Speed Test"];
     self.resetBtn.title    = [self tr:@"Reset & Scan" en:@"Reset & Scan"];
     self.scanBtn.title     = [self tr:@"Rescan Bus" en:@"Rescan Bus"];
@@ -377,7 +406,6 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     [appMenuItem setSubmenu:appMenu];
     [NSApp setMainMenu:mainMenu];
 }
-#pragma mark - Selection Helper (Laufwerk oder Partition)
 
 - (NSDictionary *)selectedItemDict {
     NSInteger row = self.outlineView.selectedRow;
@@ -395,9 +423,6 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     if (![dict[@"present"] boolValue] || [dict[@"isInitiator"] boolValue]) return nil;
     return dict;
 }
-
-
-#pragma mark - Actions: Scan / Mount / Unmount / Eject & Spin-Down
 
 - (void)controllerChanged:(id)sender {
     [self.outlineView reloadData];
@@ -426,7 +451,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
             if ([d[@"present"] boolValue] && ![d[@"isInitiator"] boolValue] && bsd.length > 0) {
                 NSTask *um = [[NSTask alloc] init];
                 um.launchPath = @"/usr/sbin/diskutil";
-                um.arguments = @[@"unmountDisk", [NSString stringWithFormat:@"/dev/%@", bsd]];
+                um.arguments = @[@"unmountDisk", @"force", [NSString stringWithFormat:@"/dev/%@", bsd]];
                 [um launch];
                 [um waitUntilExit];
             }
@@ -505,7 +530,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 
     NSString *devPath = [NSString stringWithFormat:@"/dev/%@", bsdName];
     NSString *verb = [dev[@"isPartition"] boolValue] ? @"unmount" : @"unmountDisk";
-    [self runDiskutilArgs:@[verb, devPath]
+    [self runDiskutilArgs:@[verb, @"force", devPath]
                statusBusy:[NSString stringWithFormat:[self tr:@"Melde %@ ab (Unmount)..." en:@"Unmounting %@..."], bsdName]
                statusDone:[NSString stringWithFormat:[self tr:@"%@ abgemeldet (bereit zum Ausschalten)." en:@"%@ unmounted (safe to power off)."], bsdName]];
 }
@@ -520,49 +545,43 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     }
 
     NSString *wholeBSD = dev[@"wholeBSD"] ?: bsdName;
+    NSString *typeStr = dev[@"type"] ?: @"";
+    BOOL isRemovable = ([typeStr containsString:@"CD"] || [typeStr containsString:@"Optical"] || [typeStr containsString:@"Tape"]);
+
+    [self setControlsBusy:YES];
     self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"Sende Eject / Spin-Down an %@..." en:@"Sending Eject / Spin-Down to %@..."], wholeBSD];
-    self.progressBar.hidden = NO;
-    [self.progressBar startAnimation:nil];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        // 1. Erst Volumes sauber unmounten
         NSTask *unmount = [[NSTask alloc] init];
         unmount.launchPath = @"/usr/sbin/diskutil";
-        unmount.arguments = @[@"unmountDisk", [NSString stringWithFormat:@"/dev/%@", wholeBSD]];
+        unmount.arguments = @[@"unmountDisk", @"force", [NSString stringWithFormat:@"/dev/%@", wholeBSD]];
         [unmount launch];
         [unmount waitUntilExit];
 
-        // 2. SCSI START STOP UNIT (CDB 0x1B: Byte 4 = 0x02 -> LoEj=1, Start=0) für SyQuest/Zip/Jaz & HDD Spin-Down
-        [self sendStartStopUnitToBSD:wholeBSD eject:YES];
+        [self sendStartStopUnitToBSD:wholeBSD eject:isRemovable];
 
-        // 3. Zusätzlich diskutil eject für macOS-Medienverwaltung
-        NSTask *eject = [[NSTask alloc] init];
-        eject.launchPath = @"/usr/sbin/diskutil";
-        eject.arguments = @[@"eject", [NSString stringWithFormat:@"/dev/%@", wholeBSD]];
-        [eject launch];
-        [eject waitUntilExit];
+        if (isRemovable) {
+            NSTask *eject = [[NSTask alloc] init];
+            eject.launchPath = @"/usr/sbin/diskutil";
+            eject.arguments = @[@"eject", [NSString stringWithFormat:@"/dev/%@", wholeBSD]];
+            [eject launch];
+            [eject waitUntilExit];
+        }
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.progressBar stopAnimation:nil];
-            self.progressBar.hidden = YES;
+            [self setControlsBusy:NO];
             [self refreshControllers];
-            self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"Eject / Spin-Down für %@ ausgeführt (SyQuest/Zip ausgeworfen, HDD gestoppt)."
-                                                                            en:@"Eject / Spin-Down executed for %@ (SyQuest/Zip ejected, HDD spun down)."], wholeBSD];
+            self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"%@ abgemeldet & Spindel gestoppt (Spin-Down / Eject OK)."
+                                                                            en:@"%@ unmounted & spun down (Spin-Down / Eject OK)."], wholeBSD];
         });
     });
 }
-#pragma mark - Partitionieren, Formatieren (Alle Dateisysteme), Backup & Speed-Test
-
 - (NSDictionary<NSString *, NSString *> *)availableFilesystemTools {
     NSMutableDictionary *tools = [NSMutableDictionary dictionary];
     NSArray *prefixes = @[@"/opt/homebrew/sbin", @"/opt/homebrew/bin", @"/usr/local/sbin", @"/usr/local/bin"];
     NSDictionary *bins = @{
-        @"ext2": @"mkfs.ext2",
-        @"ext3": @"mkfs.ext3",
-        @"ext4": @"mkfs.ext4",
-        @"reiserfs": @"mkfs.reiserfs",
-        @"xfs": @"mkfs.xfs",
-        @"btrfs": @"mkfs.btrfs"
+        @"ext2": @"mkfs.ext2", @"ext3": @"mkfs.ext3", @"ext4": @"mkfs.ext4",
+        @"reiserfs": @"mkfs.reiserfs", @"xfs": @"mkfs.xfs", @"btrfs": @"mkfs.btrfs"
     };
     NSFileManager *fm = [NSFileManager defaultManager];
     for (NSString *key in bins) {
@@ -596,6 +615,72 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     return list;
 }
 
+- (NSImage *)retroHardwareIconForType:(NSInteger)type {
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(256, 256)];
+    [img lockFocus];
+    if (type == 2) { // Classic SCSI Festplatte
+        [[NSColor colorWithCalibratedWhite:0.78 alpha:1.0] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(28, 48, 200, 140) xRadius:16 yRadius:16] fill];
+        [[NSColor colorWithCalibratedWhite:0.35 alpha:1.0] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(46, 86, 164, 24) xRadius:6 yRadius:6] fill];
+        [[NSColor systemGreenColor] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(56, 62, 16, 16)] fill];
+    } else if (type == 3) { // SyQuest / Zip Cartridge
+        [[NSColor colorWithCalibratedRed:0.95 green:0.55 blue:0.12 alpha:1.0] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(34, 34, 188, 188) xRadius:18 yRadius:18] fill];
+        [[NSColor colorWithCalibratedWhite:0.92 alpha:1.0] setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(62, 128, 132, 74) xRadius:8 yRadius:8] fill];
+        [[NSColor colorWithCalibratedWhite:0.25 alpha:1.0] setFill];
+        [[NSBezierPath bezierPathWithRect:NSMakeRect(68, 34, 120, 46)] fill];
+    } else { // CD-ROM / Optical Scheibe
+        [[[NSGradient alloc] initWithColors:@[[NSColor colorWithCalibratedWhite:0.88 alpha:1.0],
+                                              [NSColor colorWithCalibratedRed:0.65 green:0.82 blue:0.98 alpha:1.0],
+                                              [NSColor colorWithCalibratedWhite:0.92 alpha:1.0]]]
+         drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(24, 24, 208, 208)] angle:45.0];
+        [[NSColor windowBackgroundColor] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(102, 102, 52, 52)] fill];
+    }
+    [img unlockFocus];
+    return img;
+}
+
+- (void)selectCustomVolumeIconForTag:(NSInteger)tag {
+    if (tag == 0) {
+        [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"NextVolumeIconData"];
+        [[NSUserDefaults standardUserDefaults] setInteger:0 forKey:@"NextVolumeIconMode"];
+    } else if (tag == 1) {
+        [[NSUserDefaults standardUserDefaults] setInteger:1 forKey:@"NextVolumeIconMode"];
+    } else if (tag >= 2 && tag <= 4) {
+        NSImage *retro = [self retroHardwareIconForType:tag];
+        [[NSUserDefaults standardUserDefaults] setObject:[retro TIFFRepresentation] forKey:@"NextVolumeIconData"];
+        [[NSUserDefaults standardUserDefaults] setInteger:2 forKey:@"NextVolumeIconMode"];
+    } else if (tag == 5) {
+        NSOpenPanel *op = [NSOpenPanel openPanel];
+        op.canChooseFiles = YES;
+        op.canChooseDirectories = NO;
+        op.message = [self tr:@"Wähle ein Icon (.icns / .png / .jpg) für das Volume:" en:@"Choose an icon (.icns / .png / .jpg) for the volume:"];
+        if ([op runModal] == NSModalResponseOK && op.URL) {
+            NSImage *img = [[NSImage alloc] initWithContentsOfURL:op.URL];
+            if (img) {
+                [[NSUserDefaults standardUserDefaults] setObject:[img TIFFRepresentation] forKey:@"NextVolumeIconData"];
+                [[NSUserDefaults standardUserDefaults] setInteger:2 forKey:@"NextVolumeIconMode"];
+            }
+        }
+    }
+}
+
+
+- (NSArray<NSString *> *)fwbIconMenuTitles {
+    return @[
+        [self tr:@"🐰 Desktop-Icon: SCSI-Hasi Bunny (Standard)" en:@"🐰 Desktop Icon: SCSI-Hasi Bunny (Default)"],
+        [self tr:@"📁 Desktop-Icon: Standard macOS Volume" en:@"📁 Desktop Icon: Standard macOS Volume"],
+        [self tr:@"💾 Desktop-Icon: Classic SCSI-Festplatte" en:@"💾 Desktop Icon: Classic SCSI Hard Disk"],
+        [self tr:@"🟧 Desktop-Icon: SyQuest / Zip / Wechselmedium" en:@"🟧 Desktop Icon: SyQuest / Zip / Removable"],
+        [self tr:@"💿 Desktop-Icon: CD-ROM / Optical (MO)" en:@"💿 Desktop Icon: CD-ROM / Optical (MO)"],
+        [self tr:@"🖼️ Desktop-Icon: Eigenes Bild / .icns wählen..." en:@"🖼️ Desktop Icon: Choose Custom Image / .icns..."]
+    ];
+}
+
 - (void)partitionSelectedAction:(id)sender {
     NSDictionary *dev = [self selectedItemDict];
     NSString *wholeBSD = dev[@"wholeBSD"] ?: dev[@"bsdName"];
@@ -607,12 +692,11 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleWarning;
     alert.messageText = [NSString stringWithFormat:[self tr:@"Laufwerk partitionieren: %@ (%@)" en:@"Partition Drive: %@ (%@)"], dev[@"model"], wholeBSD];
-    alert.informativeText = [self tr:@"Wähle das Partitionsschema (APM für Classic Mac / PowerPC, GUID für modernes macOS, MBR für PC/Linux) und Dateisystem:"
-                                  en:@"Choose partition scheme (APM for Classic Mac / PowerPC, GUID for modern macOS, MBR for PC/Linux) and filesystem:"];
+    alert.informativeText = [self tr:@"Wähle Partitionsschema, Dateisystem und FWB-Volume-Icon:"
+                                  en:@"Choose partition scheme, filesystem and FWB volume icon:"];
 
-    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 128)];
-
-    NSPopUpButton *schemePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 98, 360, 26) pullsDown:NO];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 160)];
+    NSPopUpButton *schemePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 130, 360, 26) pullsDown:NO];
     [schemePopup addItemsWithTitles:@[
         @"APMFormat — Apple Partition Map (Classic Mac OS 6–9)",
         @"GPTFormat — GUID Partition Table (macOS Intel / ARM)",
@@ -620,7 +704,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     ]];
     [acc addSubview:schemePopup];
 
-    NSPopUpButton *countPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 66, 360, 26) pullsDown:NO];
+    NSPopUpButton *countPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 98, 360, 26) pullsDown:NO];
     [countPopup addItemsWithTitles:@[
         [self tr:@"1 Partition (100 %)" en:@"1 Partition (100 %)"],
         [self tr:@"2 Partitionen (50 % / 50 %)" en:@"2 Partitions (50 % / 50 %)"],
@@ -628,9 +712,13 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     ]];
     [acc addSubview:countPopup];
 
-    NSPopUpButton *fsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 34, 360, 26) pullsDown:NO];
+    NSPopUpButton *fsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 66, 360, 26) pullsDown:NO];
     [fsPopup addItemsWithTitles:@[@"HFS+", @"JHFS+", @"APFS", @"MS-DOS", @"ExFAT"]];
     [acc addSubview:fsPopup];
+
+    NSPopUpButton *iconPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 34, 360, 26) pullsDown:NO];
+    [iconPopup addItemsWithTitles:[self fwbIconMenuTitles]];
+    [acc addSubview:iconPopup];
 
     NSTextField *nameField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 2, 360, 24)];
     nameField.stringValue = @"SCSI_VOL";
@@ -641,6 +729,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     [alert addButtonWithTitle:[self tr:@"Abbrechen" en:@"Cancel"]];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
+        [self selectCustomVolumeIconForTag:iconPopup.indexOfSelectedItem];
         NSString *scheme = @"APMFormat";
         if (schemePopup.indexOfSelectedItem == 1) scheme = @"GPTFormat";
         if (schemePopup.indexOfSelectedItem == 2) scheme = @"MBRFormat";
@@ -680,13 +769,17 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleWarning;
     alert.messageText = [NSString stringWithFormat:[self tr:@"Formatieren: %@ (%@)" en:@"Format: %@ (%@)"], dev[@"model"], bsdName];
-    alert.informativeText = [self tr:@"ALLE DATEN auf diesem Ziel werden gelöscht! Wähle Dateisystem und Volumennamen:"
-                                  en:@"ALL DATA on this target will be erased! Choose filesystem and volume name:"];
+    alert.informativeText = [self tr:@"ALLE DATEN auf diesem Ziel werden gelöscht! Wähle Dateisystem, Volume-Icon und Namen:"
+                                  en:@"ALL DATA on this target will be erased! Choose filesystem, volume icon and name:"];
 
-    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 62)];
-    NSPopUpButton *fsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 32, 360, 26) pullsDown:NO];
+    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 94)];
+    NSPopUpButton *fsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 64, 360, 26) pullsDown:NO];
     [fsPopup addItemsWithTitles:[self supportedFilesystemMenuTitles]];
     [accessory addSubview:fsPopup];
+
+    NSPopUpButton *iconPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 32, 360, 26) pullsDown:NO];
+    [iconPopup addItemsWithTitles:[self fwbIconMenuTitles]];
+    [accessory addSubview:iconPopup];
 
     NSTextField *nameField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 360, 24)];
     nameField.stringValue = @"SCSI_DISK";
@@ -697,6 +790,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     [alert addButtonWithTitle:[self tr:@"Abbrechen" en:@"Cancel"]];
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
+        [self selectCustomVolumeIconForTag:iconPopup.indexOfSelectedItem];
         NSString *volName = nameField.stringValue.length > 0 ? nameField.stringValue : @"SCSI_DISK";
         NSString *devPath = [NSString stringWithFormat:@"/dev/%@", bsdName];
         BOOL isPart = [dev[@"isPartition"] boolValue];
@@ -724,15 +818,15 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         }
     }
 }
+
 - (void)runLinuxMkfsTool:(NSString *)toolPath fsKey:(NSString *)fsKey label:(NSString *)label bsdName:(NSString *)bsdName {
+    [self setControlsBusy:YES];
     self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"Erstelle %@ auf %@..." en:@"Creating %@ on %@..."], [fsKey uppercaseString], bsdName];
-    self.progressBar.hidden = NO;
-    [self.progressBar startAnimation:nil];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSTask *unmount = [[NSTask alloc] init];
         unmount.launchPath = @"/usr/sbin/diskutil";
-        unmount.arguments = @[@"unmountDisk", [NSString stringWithFormat:@"/dev/%@", bsdName]];
+        unmount.arguments = @[@"unmountDisk", @"force", [NSString stringWithFormat:@"/dev/%@", bsdName]];
         [unmount launch];
         [unmount waitUntilExit];
 
@@ -755,8 +849,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
             [mkfs waitUntilExit];
         } @catch (NSException *ex) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self.progressBar stopAnimation:nil];
-                self.progressBar.hidden = YES;
+                [self setControlsBusy:NO];
                 self.statusLabel.stringValue = ex.reason ?: @"Error";
             });
             return;
@@ -767,8 +860,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         int st = mkfs.terminationStatus;
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.progressBar stopAnimation:nil];
-            self.progressBar.hidden = YES;
+            [self setControlsBusy:NO];
             [self refreshControllers];
             if (st == 0) {
                 self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"Linux %@ auf %@ erstellt." en:@"Created Linux %@ on %@."], [fsKey uppercaseString], bsdName];
@@ -776,6 +868,68 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
                 NSString *last = [[outStr componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]].lastObject ?: @"Fehler";
                 self.statusLabel.stringValue = [NSString stringWithFormat:@"mkfs.%@ (%d): %@", fsKey, st, last];
             }
+        });
+    });
+}
+- (void)runTrackedDDCommand:(NSString *)shellCmd targetBSD:(NSString *)bsdName titleBusy:(NSString *)busy titleDone:(NSString *)done {
+    [self setControlsBusy:YES];
+    self.statusLabel.stringValue = [NSString stringWithFormat:@"%@ — 0%%...", busy];
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        uint64_t totalBytes = 0;
+        NSTask *info = [[NSTask alloc] init];
+        info.launchPath = @"/usr/sbin/diskutil";
+        info.arguments = @[@"info", @"-plist", [NSString stringWithFormat:@"/dev/%@", bsdName]];
+        NSPipe *ip = [NSPipe pipe];
+        info.standardOutput = ip;
+        [info launch];
+        [info waitUntilExit];
+        NSData *plistData = [[ip fileHandleForReading] readDataToEndOfFile];
+        if (plistData.length > 0) {
+            NSDictionary *dict = [NSPropertyListSerialization propertyListWithData:plistData options:0 format:nil error:nil];
+            totalBytes = [dict[@"TotalSize"] unsignedLongLongValue];
+        }
+
+        NSString *scriptSrc = [NSString stringWithFormat:@"with timeout of 86400 seconds\ndo shell script \"%@\" with administrator privileges\nend timeout",
+                               [shellCmd stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""]];
+        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:scriptSrc];
+
+        __block BOOL running = YES;
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+            while (running) {
+                [NSThread sleepForTimeInterval:1.0];
+                NSString *log = [NSString stringWithContentsOfFile:@"/tmp/scsi_hasi_dd.log" encoding:NSUTF8StringEncoding error:nil];
+                if (log.length > 0) {
+                    NSArray *lines = [log componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+                    NSString *last = nil;
+                    for (NSString *l in [lines reverseObjectEnumerator]) {
+                        if (l.length > 0) { last = l; break; }
+                    }
+                    if (last) {
+                        uint64_t doneBytes = strtoull([last UTF8String], NULL, 10);
+                        int pct = (totalBytes > 0) ? (int)MIN(100ULL, (doneBytes * 100ULL) / totalBytes) : 0;
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (running) {
+                                self.statusLabel.stringValue = [NSString stringWithFormat:@"%@ — %d%% (%llu / %llu MB)",
+                                                                busy, pct, doneBytes / 1000000ULL, totalBytes / 1000000ULL];
+                            }
+                        });
+                    }
+                }
+            }
+        });
+
+        NSDictionary *err = nil;
+        NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
+        running = NO;
+        [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/scsi_hasi_dd.log" error:nil];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setControlsBusy:NO];
+            [self refreshControllers];
+            self.statusLabel.stringValue = (res != nil && !err)
+                ? [NSString stringWithFormat:@"%@ — 100%%", done]
+                : [self tr:@"Vorgang abgebrochen oder fehlgeschlagen." en:@"Operation cancelled or failed."];
         });
     });
 }
@@ -791,8 +945,8 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 
     NSAlert *alert = [[NSAlert alloc] init];
     alert.alertStyle = NSAlertStyleCritical;
-    alert.messageText = [NSString stringWithFormat:[self tr:@"LOW-LEVEL FORMAT (0x00): %@ (%@)"
-                                                         en:@"LOW-LEVEL FORMAT (0x00): %@ (%@)"], dev[@"model"], wholeBSD];
+    alert.messageText = [NSString stringWithFormat:[self tr:@"LOW-LEVEL FORMAT: %@ (%@)"
+                                                         en:@"LOW-LEVEL FORMAT: %@ (%@)"], dev[@"model"], wholeBSD];
     alert.informativeText = [self tr:@"ACHTUNG: Überschreibt den gesamten Datenträger Sektor für Sektor mit Nullen (0x00) oder sendet ein echtes SCSI FORMAT UNIT (0x04).\n\nZum Bestätigen bitte 'NULLEN' (oder 'ZERO') eingeben:"
                                   en:@"WARNING: Overwrites the entire drive sector by sector with zeros (0x00) or sends a hardware SCSI FORMAT UNIT (0x04).\n\nType 'ZERO' (or 'NULLEN') to confirm:"];
 
@@ -821,12 +975,29 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
             return;
         }
 
-        NSString *devPath = [NSString stringWithFormat:@"/dev/%@", wholeBSD];
         if (modePopup.indexOfSelectedItem == 0) {
-            [self runDiskutilArgs:@[@"zeroDisk", devPath]
-                       statusBusy:[NSString stringWithFormat:[self tr:@"Schreibe Nullen (0x00) auf %@ — bitte warten..."
-                                                                   en:@"Writing zeros (0x00) to %@ — please wait..."], wholeBSD]
-                       statusDone:[self tr:@"Low-Level Zero-Fill abgeschlossen." en:@"Low-Level Zero-Fill completed."]];
+            NSString *pyCode = [NSString stringWithFormat:
+                @"import os\n"
+                @"f=os.open('/dev/r%@', os.O_WRONLY)\n"
+                @"z=b'\\x00'*1048576\n"
+                @"w=0\n"
+                @"while True:\n"
+                @"    try:\n"
+                @"        n=os.write(f,z)\n"
+                @"        if n<=0: break\n"
+                @"        w+=n\n"
+                @"        open('/tmp/scsi_hasi_dd.log','w').write(str(w)+'\\n')\n"
+                @"    except OSError:\n"
+                @"        break\n"
+                @"os.close(f)\n", wholeBSD];
+            [pyCode writeToFile:@"/tmp/scsi_zero.py" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+            NSString *cmd = [NSString stringWithFormat:
+                @"diskutil unmountDisk force /dev/%@ >/dev/null 2>&1; python3 /tmp/scsi_zero.py", wholeBSD];
+            [self runTrackedDDCommand:cmd
+                            targetBSD:wholeBSD
+                            titleBusy:[NSString stringWithFormat:[self tr:@"Zero-Fill (0x00) auf %@" en:@"Zero-Fill (0x00) on %@"], wholeBSD]
+                            titleDone:[self tr:@"Low-Level Zero-Fill abgeschlossen." en:@"Low-Level Zero-Fill completed."]];
         } else if (modePopup.indexOfSelectedItem == 1) {
             [self sendHardwareSCSIFormatUnitToBSD:wholeBSD];
         } else {
@@ -836,11 +1007,12 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 }
 
 - (void)clearSCSIWriteProtectOnBSD:(NSString *)bsdName {
+    [self setControlsBusy:YES];
     self.statusLabel.stringValue = [self tr:@"Sende SCSI MODE SELECT (SWP=0)..." en:@"Sending SCSI MODE SELECT (SWP=0)..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSTask *unmount = [[NSTask alloc] init];
         unmount.launchPath = @"/usr/sbin/diskutil";
-        unmount.arguments = @[@"unmountDisk", [NSString stringWithFormat:@"/dev/%@", bsdName]];
+        unmount.arguments = @[@"unmountDisk", @"force", [NSString stringWithFormat:@"/dev/%@", bsdName]];
         [unmount launch];
         [unmount waitUntilExit];
 
@@ -870,6 +1042,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
             (*plugIn)->Release(plugIn);
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            [self setControlsBusy:NO];
             [self triggerProbeWithClear:YES];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [self triggerProbeWithClear:NO];
@@ -895,31 +1068,64 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     panel.nameFieldStringValue = [NSString stringWithFormat:@"%@_%@.img", dev[@"vendor"] ?: @"SCSI", bsdName];
     if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
 
-    NSString *outPath = panel.URL.path;
-    NSString *rawPath = [NSString stringWithFormat:@"/dev/r%@", bsdName];
-    self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"Erstelle 1:1 Sektor-Backup von %@..." en:@"Creating 1:1 sector backup of %@..."], bsdName];
-    self.progressBar.hidden = NO;
-    [self.progressBar startAnimation:nil];
-
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSString *cmd = [NSString stringWithFormat:@"diskutil unmountDisk /dev/%@ >/dev/null 2>&1; dd if=%@ of='%@' bs=1m",
-                         bsdName, rawPath, [outPath stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
-        NSString *scriptSrc = [NSString stringWithFormat:@"do shell script \"%@\" with administrator privileges",
-                               [cmd stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""]];
-        NSDictionary *err = nil;
-        NSAppleScript *script = [[NSAppleScript alloc] initWithSource:scriptSrc];
-        NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
-
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self.progressBar stopAnimation:nil];
-            self.progressBar.hidden = YES;
-            self.statusLabel.stringValue = (res != nil && !err)
-                ? [NSString stringWithFormat:[self tr:@"Image-Backup gespeichert: %@" en:@"Image backup saved: %@"], outPath.lastPathComponent]
-                : [self tr:@"Backup abgebrochen oder fehlgeschlagen." en:@"Backup cancelled or failed."];
-        });
-    });
+    NSString *outPath = [panel.URL.path stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
+    NSString *cmd = [NSString stringWithFormat:
+        @"diskutil unmountDisk force /dev/%@ >/dev/null 2>&1; "
+        @"python3 -c 'import os; fi=os.open(\"/dev/r%@\", os.O_RDONLY); fo=os.open(\"%@\", os.O_WRONLY|os.O_CREAT|os.O_TRUNC, 0o644); w=0\n"
+        @"while True:\n"
+        @" buf=os.read(fi, 1048576)\n"
+        @" if not buf: break\n"
+        @" os.write(fo, buf); w+=len(buf); open(\"/tmp/scsi_hasi_dd.log\",\"w\").write(str(w)+\"\\n\")\n"
+        @"os.close(fi); os.close(fo)'",
+        bsdName, bsdName, outPath];
+    [self runTrackedDDCommand:cmd
+                    targetBSD:bsdName
+                    titleBusy:[NSString stringWithFormat:[self tr:@"1:1 Backup von %@" en:@"1:1 Backup of %@"], bsdName]
+                    titleDone:[NSString stringWithFormat:[self tr:@"Image-Backup gespeichert: %@" en:@"Image backup saved: %@"], panel.URL.lastPathComponent]];
 }
 
+- (void)restoreImageAction:(id)sender {
+    NSDictionary *dev = [self selectedItemDict];
+    NSString *wholeBSD = dev[@"wholeBSD"] ?: dev[@"bsdName"];
+    if (!dev || wholeBSD.length == 0) {
+        self.statusLabel.stringValue = [self tr:@"Bitte Ziellaufwerk für Image-Restore auswählen."
+                                             en:@"Please select target drive for image restore."];
+        return;
+    }
+
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.message = [self tr:@"Wähle ein Raw-Image (.img / .hda / .iso) zum Zurückschreiben:"
+                          en:@"Choose a raw image (.img / .hda / .iso) to write back:"];
+    if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
+
+    NSAlert *confirm = [[NSAlert alloc] init];
+    confirm.alertStyle = NSAlertStyleCritical;
+    confirm.messageText = [NSString stringWithFormat:[self tr:@"1:1 Restore auf %@ (%@)?" en:@"1:1 Restore onto %@ (%@)?"], dev[@"model"], wholeBSD];
+    confirm.informativeText = [NSString stringWithFormat:[self tr:@"WARNUNG (AUF EIGENES RISIKO): Alle Daten auf %@ werden mit '%@' überschrieben!"
+                                                                  en:@"WARNING (AT YOUR OWN RISK): All data on %@ will be overwritten with '%@'!"],
+                               wholeBSD, panel.URL.lastPathComponent];
+    [confirm addButtonWithTitle:[self tr:@"Schreiben starten" en:@"Start Write"]];
+    [confirm addButtonWithTitle:[self tr:@"Abbrechen" en:@"Cancel"]];
+    if ([confirm runModal] != NSAlertFirstButtonReturn) return;
+
+    NSString *inPath = [panel.URL.path stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
+    NSString *cmd = [NSString stringWithFormat:
+        @"diskutil unmountDisk force /dev/%@ >/dev/null 2>&1; "
+        @"python3 -c 'import os; fi=os.open(\"%@\", os.O_RDONLY); fo=os.open(\"/dev/r%@\", os.O_WRONLY); w=0\n"
+        @"while True:\n"
+        @" buf=os.read(fi, 1048576)\n"
+        @" if not buf: break\n"
+        @" os.write(fo, buf); w+=len(buf); open(\"/tmp/scsi_hasi_dd.log\",\"w\").write(str(w)+\"\\n\")\n"
+        @"os.close(fi); os.close(fo)'; "
+        @"diskutil mountDisk /dev/%@ >/dev/null 2>&1",
+        wholeBSD, inPath, wholeBSD, wholeBSD];
+    [self runTrackedDDCommand:cmd
+                    targetBSD:wholeBSD
+                    titleBusy:[NSString stringWithFormat:[self tr:@"1:1 Restore auf %@" en:@"1:1 Restore onto %@"], wholeBSD]
+                    titleDone:[NSString stringWithFormat:[self tr:@"1:1 Restore auf %@ abgeschlossen!" en:@"1:1 Restore onto %@ completed!"], wholeBSD]];
+}
 - (void)speedTestAction:(id)sender {
     NSDictionary *dev = [self selectedItemDict];
     NSString *wholeBSD = dev[@"wholeBSD"] ?: dev[@"bsdName"];
@@ -929,10 +1135,9 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         return;
     }
 
+    [self setControlsBusy:YES];
     NSString *rawPath = [NSString stringWithFormat:@"/dev/r%@", wholeBSD];
     self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"Messe Raw-Lesegeschwindigkeit auf %@..." en:@"Measuring raw read speed on %@..."], wholeBSD];
-    self.progressBar.hidden = NO;
-    [self.progressBar startAnimation:nil];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSString *cmd = [NSString stringWithFormat:@"dd if=%@ of=/dev/null bs=1m count=64 2>&1", rawPath];
@@ -943,8 +1148,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         NSString *outStr = res.stringValue ?: @"";
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.progressBar stopAnimation:nil];
-            self.progressBar.hidden = YES;
+            [self setControlsBusy:NO];
             if (res && !err) {
                 double bytesPerSec = 0.0;
                 NSRegularExpression *rx = [NSRegularExpression regularExpressionWithPattern:@"\\(([0-9]+)\\s+bytes/sec\\)" options:0 error:nil];
@@ -977,54 +1181,82 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     });
 }
 
-
 - (void)runDiskutilArgs:(NSArray<NSString *> *)args statusBusy:(NSString *)busy statusDone:(NSString *)done {
+    [self setControlsBusy:YES];
     self.statusLabel.stringValue = busy;
-    self.progressBar.hidden = NO;
-    [self.progressBar startAnimation:nil];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSString *verb = args.firstObject ?: @"";
+        NSString *targetArg = args.lastObject ?: @"";
+        if (([verb isEqualToString:@"partitionDisk"] || [verb isEqualToString:@"eraseDisk"] || [verb isEqualToString:@"eraseVolume"]) && [targetArg hasPrefix:@"/dev/"]) {
+            NSTask *um = [[NSTask alloc] init];
+            um.launchPath = @"/usr/sbin/diskutil";
+            um.arguments = @[@"unmountDisk", @"force", targetArg];
+            [um launch];
+            [um waitUntilExit];
+        }
+
         NSTask *task = [[NSTask alloc] init];
         task.launchPath = @"/usr/sbin/diskutil";
         task.arguments = args;
         NSPipe *pipe = [NSPipe pipe];
         task.standardOutput = pipe;
         task.standardError = pipe;
+        NSMutableString *output = [NSMutableString string];
+        pipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *fh) {
+            NSData *d = fh.availableData;
+            if (d.length > 0) {
+                NSString *chunk = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+                if (chunk) {
+                    @synchronized(output) { [output appendString:chunk]; }
+                    NSRange pctRange = [chunk rangeOfString:@"[0-9]+%" options:NSRegularExpressionSearch];
+                    if (pctRange.location != NSNotFound) {
+                        NSString *pctStr = [chunk substringWithRange:pctRange];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            self.statusLabel.stringValue = [NSString stringWithFormat:@"%@ (%@)", busy, pctStr];
+                        });
+                    }
+                }
+            }
+        };
 
         @try {
             [task launch];
             [task waitUntilExit];
         } @catch (NSException *ex) {
+            pipe.fileHandleForReading.readabilityHandler = nil;
             dispatch_async(dispatch_get_main_queue(), ^{
-                [self.progressBar stopAnimation:nil];
-                self.progressBar.hidden = YES;
+                [self setControlsBusy:NO];
                 self.statusLabel.stringValue = ex.reason ?: @"Error";
             });
             return;
         }
-
-        NSData *outData = [[pipe fileHandleForReading] readDataToEndOfFile];
-        NSString *output = [[NSString alloc] initWithData:outData encoding:NSUTF8StringEncoding] ?: @"";
+        pipe.fileHandleForReading.readabilityHandler = nil;
         int status = task.terminationStatus;
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.progressBar stopAnimation:nil];
-            self.progressBar.hidden = YES;
+            [self setControlsBusy:NO];
             [self refreshControllers];
             if (status == 0) {
                 self.statusLabel.stringValue = done;
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    NSString *lastArg = args.lastObject;
-                    if ([lastArg hasPrefix:@"/dev/"]) {
-                        NSString *whole = [lastArg substringFromIndex:5];
+                    if ([targetArg hasPrefix:@"/dev/"]) {
+                        NSString *whole = [targetArg substringFromIndex:5];
                         for (NSURL *volURL in [[NSFileManager defaultManager] mountedVolumeURLsIncludingResourceValuesForKeys:nil options:0]) {
                             DASessionRef s = DASessionCreate(kCFAllocatorDefault);
                             if (s) {
                                 DADiskRef d = DADiskCreateFromVolumePath(kCFAllocatorDefault, s, (__bridge CFURLRef)volURL);
                                 if (d) {
                                     const char *b = DADiskGetBSDName(d);
-                                    if (b && [[NSString stringWithUTF8String:b] hasPrefix:whole]) {
-                                        [[NSWorkspace sharedWorkspace] setIcon:[NSApp applicationIconImage] forFile:volURL.path options:0];
+                                    if (b && ([verb isEqualToString:@"eraseVolume"] ? [[NSString stringWithUTF8String:b] isEqualToString:whole] : [[NSString stringWithUTF8String:b] hasPrefix:whole])) {
+                                        NSInteger iconMode = [[NSUserDefaults standardUserDefaults] integerForKey:@"NextVolumeIconMode"];
+                                        if (iconMode == 0) {
+                                            [[NSWorkspace sharedWorkspace] setIcon:[NSApp applicationIconImage] forFile:volURL.path options:0];
+                                        } else if (iconMode == 2) {
+                                            NSData *dIcon = [[NSUserDefaults standardUserDefaults] objectForKey:@"NextVolumeIconData"];
+                                            NSImage *customImg = dIcon ? [[NSImage alloc] initWithData:dIcon] : nil;
+                                            if (customImg) [[NSWorkspace sharedWorkspace] setIcon:customImg forFile:volURL.path options:0];
+                                        }
                                     }
                                     CFRelease(d);
                                 }
@@ -1125,14 +1357,13 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 }
 
 - (void)sendHardwareSCSIFormatUnitToBSD:(NSString *)bsdName {
+    [self setControlsBusy:YES];
     self.statusLabel.stringValue = [self tr:@"Sende SCSI FORMAT UNIT (0x04)..." en:@"Sending SCSI FORMAT UNIT (0x04)..."];
-    self.progressBar.hidden = NO;
-    [self.progressBar startAnimation:nil];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSTask *unmount = [[NSTask alloc] init];
         unmount.launchPath = @"/usr/sbin/diskutil";
-        unmount.arguments = @[@"unmountDisk", [NSString stringWithFormat:@"/dev/%@", bsdName]];
+        unmount.arguments = @[@"unmountDisk", @"force", [NSString stringWithFormat:@"/dev/%@", bsdName]];
         [unmount launch];
         [unmount waitUntilExit];
 
@@ -1144,16 +1375,66 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
             if ((*devIf)->ObtainExclusiveAccess(devIf) == kIOReturnSuccess) {
                 SCSITaskInterface **taskIf = (*devIf)->CreateSCSITask(devIf);
                 if (taskIf) {
-                    SCSICommandDescriptorBlock cdb = {0x04, 0x02, 0x00, 0x00, 0x00, 0x00};
+                    SCSICommandDescriptorBlock cdb = {0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
                     (*taskIf)->SetCommandDescriptorBlock(taskIf, cdb, kSCSICDBSize_6Byte);
-                    (*taskIf)->SetTimeoutDuration(taskIf, 3600000);
+                    (*taskIf)->SetTimeoutDuration(taskIf, 7200000);
+
+
                     SCSITaskStatus taskStatus = kSCSITaskStatus_No_Status;
                     SCSI_Sense_Data sense = {0};
                     UInt64 transferred = 0;
+                    __block BOOL hwFormatting = YES;
+                    __block int hwTick = 0;
+                    NSArray *spin = @[@"|", @"/", @"-", @"\\"];
+                    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+                        while (hwFormatting) {
+                            [NSThread sleepForTimeInterval:0.4];
+                            NSString *ch = spin[hwTick % 4];
+                            int secs = (hwTick * 4) / 10;
+                            hwTick++;
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                if (hwFormatting) {
+                                    self.statusLabel.stringValue = [NSString stringWithFormat:
+                                        [self tr:@"[%@] SCSI FORMAT UNIT (0x04): Bitte warten, Hardware formatiert intern... (%ds)"
+                                              en:@"[%@] SCSI FORMAT UNIT (0x04): Please wait, drive formatting internally... (%ds)"], ch, secs];
+                                }
+                            });
+                        }
+                    });
                     IOReturn kr = (*taskIf)->ExecuteTaskSync(taskIf, &sense, &taskStatus, &transferred);
+                    hwFormatting = NO;
+
                     ok = (kr == kIOReturnSuccess && taskStatus == kSCSITaskStatus_GOOD);
                     msg = [NSString stringWithFormat:@"kr=0x%x status=0x%x senseKey=0x%x ASC=0x%02x", kr, taskStatus, sense.SENSE_KEY & 0x0F, sense.ADDITIONAL_SENSE_CODE];
                     (*taskIf)->Release(taskIf);
+
+                    if (ok) {
+                        for (int t = 0; t < 1800; t++) {
+                            [NSThread sleepForTimeInterval:2.0];
+                            SCSITaskInterface **pollTask = (*devIf)->CreateSCSITask(devIf);
+                            if (!pollTask) break;
+                            uint8_t reqSense[6] = {0x03, 0x00, 0x00, 0x00, 32, 0x00};
+                            uint8_t sb[32] = {0};
+                            IOVirtualRange rng = { (IOVirtualAddress)sb, sizeof(sb) };
+                            SCSITaskStatus pStatus = kSCSITaskStatus_No_Status;
+                            SCSI_Sense_Data pSense = {0};
+                            UInt64 pTrans = 0;
+                            (*pollTask)->SetCommandDescriptorBlock(pollTask, reqSense, kSCSICDBSize_6Byte);
+                            (*pollTask)->SetScatterGatherEntries(pollTask, &rng, 1, sizeof(sb), kSCSIDataTransfer_FromTargetToInitiator);
+                            (*pollTask)->SetTimeoutDuration(pollTask, 5000);
+                            (*pollTask)->ExecuteTaskSync(pollTask, &pSense, &pStatus, &pTrans);
+                            (*pollTask)->Release(pollTask);
+
+                            if ((sb[2] & 0x0F) == 0x02 && sb[12] == 0x04 && sb[13] == 0x04) {
+                                int pct = ((sb[16] << 8) | sb[17]) * 100 / 65535;
+                                dispatch_async(dispatch_get_main_queue(), ^{
+                                    self.statusLabel.stringValue = [NSString stringWithFormat:@"SCSI FORMAT UNIT (0x04): %d%%...", pct];
+                                });
+                                continue;
+                            }
+                            break;
+                        }
+                    }
                 }
                 (*devIf)->ReleaseExclusiveAccess(devIf);
             } else {
@@ -1165,16 +1446,14 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self.progressBar stopAnimation:nil];
-            self.progressBar.hidden = YES;
+            [self setControlsBusy:NO];
             [self refreshControllers];
             self.statusLabel.stringValue = ok
-                ? [self tr:@"SCSI FORMAT UNIT erfolgreich beendet." en:@"SCSI FORMAT UNIT finished successfully."]
+                ? [self tr:@"SCSI FORMAT UNIT (0x04): 100% — erfolgreich beendet." en:@"SCSI FORMAT UNIT (0x04): 100% — finished successfully."]
                 : [NSString stringWithFormat:@"SCSI FORMAT UNIT: %@", msg];
         });
     });
 }
-
 #pragma mark - Double-Click Inspector
 
 - (void)showDeviceInspector:(id)sender {
@@ -1223,8 +1502,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     [info runModal];
 }
 
-
-#pragma mark - IOKit Probing & Discovery (inkl. Partitionen)
+#pragma mark - IOKit Probing & Discovery
 
 - (void)triggerProbeWithClear:(BOOL)clearFirst {
     io_iterator_t iter = 0;
@@ -1261,6 +1539,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         IOObjectRelease(iter);
     }
 }
+
 - (void)refreshControllers {
     NSInteger prevSelection = self.controllerPopup.indexOfSelectedItem;
     NSMutableArray<SCSIControllerItem *> *foundControllers = [NSMutableArray array];
@@ -1364,7 +1643,6 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     if (prevRow >= 0 && prevRow < self.outlineView.numberOfRows) {
         [self.outlineView selectRowIndexes:[NSIndexSet indexSetWithIndex:prevRow] byExtendingSelection:NO];
     }
-
 }
 
 - (NSString *)resolveHardwareNameForService:(io_service_t)service fallback:(NSString *)fallback {
@@ -1500,18 +1778,13 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         default: return code >= 0 ? [NSString stringWithFormat:@"Typ %d", code] : @"";
     }
 }
-
-#pragma mark - NSOutlineViewDataSource & Delegate
-
 - (NSInteger)outlineView:(NSOutlineView *)outlineView numberOfChildrenOfItem:(id)item {
     if (!item) {
         NSInteger idx = self.controllerPopup.indexOfSelectedItem;
         if (idx < 0 || idx >= (NSInteger)self.controllers.count) return 0;
         return self.controllers[idx].devices.count;
     }
-    if ([item isKindOfClass:[NSDictionary class]]) {
-        return [item[@"children"] count];
-    }
+    if ([item isKindOfClass:[NSDictionary class]]) return [item[@"children"] count];
     return 0;
 }
 
@@ -1524,9 +1797,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 }
 
 - (BOOL)outlineView:(NSOutlineView *)outlineView isItemExpandable:(id)item {
-    if ([item isKindOfClass:[NSDictionary class]]) {
-        return [item[@"children"] count] > 0;
-    }
+    if ([item isKindOfClass:[NSDictionary class]]) return [item[@"children"] count] > 0;
     return NO;
 }
 
@@ -1552,8 +1823,6 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     cell.textField.textColor = !present ? [NSColor tertiaryLabelColor] : (isPart ? [NSColor secondaryLabelColor] : [NSColor labelColor]);
     return cell;
 }
-
-#pragma mark - Preferences Window (inkl. Autostart & Raw-SCSI-Pass-Through)
 
 - (BOOL)isRawPassthroughInstalled {
     return [[NSFileManager defaultManager] fileExistsAtPath:@"/Library/Extensions/SCSI-Hasi-UniversalSCSI.kext/Contents/Info.plist"];
@@ -1622,8 +1891,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 - (void)installRawPassthroughKext:(id)sender {
     NSString *plist =
 @"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-    @"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://apple.com\">\n"
-
+@"<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://apple.com\">\n"
 @"<plist version=\"1.0\">\n<dict>\n"
 @"  <key>CFBundleDevelopmentRegion</key><string>English</string>\n"
 @"  <key>CFBundleIdentifier</key><string>org.scasihasi.universal-passthrough</string>\n"
@@ -1638,13 +1906,19 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 @"      <key>IOClass</key><string>IOSCSIPeripheralDeviceType00</string>\n"
 @"      <key>IOProviderClass</key><string>IOSCSIPeripheralDeviceNub</string>\n"
 @"      <key>Peripheral Device Type</key><integer>0</integer>\n"
-@"      <key>IOProbeScore</key><integer>10000</integer>\n"
+@"      <key>IOProbeScore</key><integer>50000</integer>\n"
 @"      <key>IOUserClientClass</key><string>SCSITaskUserClient</string>\n"
-    @"      <key>IOMediaIcon</key><dict>\n"
-    @"        <key>CFBundleIdentifier</key><string>com.apple.iokit.IOStorageFamily</string>\n"
-    @"        <key>IOBundleResourceFile</key><string>External.icns</string>\n"
-    @"      </dict>\n"
-
+@"      <key>IOMediaIcon</key><dict>\n"
+@"        <key>CFBundleIdentifier</key><string>com.apple.iokit.IOStorageFamily</string>\n"
+@"        <key>IOBundleResourceFile</key><string>External.icns</string>\n"
+@"      </dict>\n"
+@"    </dict>\n"
+@"    <key>UniversalSCSINubPassthrough</key><dict>\n"
+@"      <key>CFBundleIdentifier</key><string>com.apple.iokit.IOSCSIArchitectureModelFamily</string>\n"
+@"      <key>IOClass</key><string>IOSCSIPeripheralDeviceNub</string>\n"
+@"      <key>IOProviderClass</key><string>IOSCSIProtocolServices</string>\n"
+@"      <key>IOProbeScore</key><integer>50000</integer>\n"
+@"      <key>IOUserClientClass</key><string>SCSITaskUserClient</string>\n"
 @"    </dict>\n"
 @"  </dict>\n"
 @"  <key>OSBundleLibraries</key><dict>\n"
@@ -1656,22 +1930,37 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     NSString *tmpPlist = @"/tmp/scsi_hasi_universal.plist";
     [plist writeToFile:tmpPlist atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
-    NSString *cmd = @"rm -rf /Library/Extensions/SCSI-Hasi-Passthrough.kext && "
+    NSString *cmd = @"rm -rf /Library/Extensions/SCSI-Hasi-Passthrough.kext /Library/Extensions/SCSI-Hasi-UniversalSCSI.kext && "
                     @"mkdir -p /Library/Extensions/SCSI-Hasi-UniversalSCSI.kext/Contents && "
                     @"cp /tmp/scsi_hasi_universal.plist /Library/Extensions/SCSI-Hasi-UniversalSCSI.kext/Contents/Info.plist && "
                     @"chown -R root:wheel /Library/Extensions/SCSI-Hasi-UniversalSCSI.kext && "
                     @"chmod -R 755 /Library/Extensions/SCSI-Hasi-UniversalSCSI.kext && "
+                    @"kextcache -i / >/dev/null 2>&1 || true; "
                     @"kmutil load -p /Library/Extensions/SCSI-Hasi-UniversalSCSI.kext 2>&1 || true";
     NSString *scriptSrc = [NSString stringWithFormat:@"do shell script \"%@\" with administrator privileges", cmd];
     NSDictionary *err = nil;
     NSAppleScript *script = [[NSAppleScript alloc] initWithSource:scriptSrc];
-    [script executeAndReturnError:&err];
+    NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
+    NSString *outMsg = res.stringValue ?: @"";
+
+    [self triggerProbeWithClear:YES];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self triggerProbeWithClear:NO];
+        [self refreshControllers];
+    });
 
     [self showPreferencesWindow:nil];
-    self.statusLabel.stringValue = [self tr:
-        @"Universal Raw-SCSI Pass-Through Kext installiert & geladen!"
-        en:
-        @"Universal Raw-SCSI Pass-Through Kext installed & loaded!"];
+    if ([outMsg containsString:@"System Policy"] || [outMsg containsString:@"not approved"] || [outMsg containsString:@"Extension"]) {
+        self.statusLabel.stringValue = [self tr:
+            @"Kext installiert — bitte in Systemeinstellungen → Datenschutz & Sicherheit erlauben & neu starten!"
+            en:
+            @"Kext installed — please allow in System Settings → Privacy & Security and reboot!"];
+    } else {
+        self.statusLabel.stringValue = [self tr:
+            @"Raw Pass-Through Kext geladen & Bus neu gescannt! (Falls noch gesperrt: 1x Mac neu starten)"
+            en:
+            @"Raw Pass-Through Kext loaded & bus rescanned! (If still locked: reboot Mac once)"];
+    }
 }
 
 - (void)modeRadioChanged:(NSButton *)sender {
@@ -1705,14 +1994,11 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     }
 }
 
-
-#pragma mark - About Window & Easter Egg
-
 - (void)showAboutWindow:(id)sender {
     static NSWindow *aboutWin = nil;
     if (aboutWin) { [aboutWin close]; aboutWin = nil; }
 
-    aboutWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 310)
+    aboutWin = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 420, 315)
                                            styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                                              backing:NSBackingStoreBuffered defer:NO];
     aboutWin.releasedWhenClosed = NO;
@@ -1720,7 +2006,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     [aboutWin center];
     NSView *v = aboutWin.contentView;
 
-    NSButton *bigBunny = [[NSButton alloc] initWithFrame:NSMakeRect(146, 165, 128, 128)];
+    NSButton *bigBunny = [[NSButton alloc] initWithFrame:NSMakeRect(146, 170, 128, 128)];
     bigBunny.bordered = NO;
     bigBunny.image = [NSImage imageNamed:NSImageNameApplicationIcon] ?: [NSApp applicationIconImage];
     bigBunny.imageScaling = NSImageScaleProportionallyUpOrDown;
@@ -1729,23 +2015,23 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     NSTextField *nameLbl = [NSTextField labelWithString:@"SCSI-Hasi"];
     nameLbl.font = [NSFont fontWithName:@"Menlo-Bold" size:20] ?: [NSFont boldSystemFontOfSize:20];
     nameLbl.alignment = NSTextAlignmentCenter;
-    nameLbl.frame = NSMakeRect(20, 132, 380, 26);
+    nameLbl.frame = NSMakeRect(20, 138, 380, 26);
     [v addSubview:nameLbl];
 
     NSTextField *verLbl = [NSTextField labelWithString:@"Version 1.0 (Universal x86_64 / arm64)"];
     verLbl.font = [NSFont systemFontOfSize:11];
     verLbl.textColor = [NSColor secondaryLabelColor];
     verLbl.alignment = NSTextAlignmentCenter;
-    verLbl.frame = NSMakeRect(20, 112, 380, 18);
+    verLbl.frame = NSMakeRect(20, 118, 380, 18);
     [v addSubview:verLbl];
 
     NSTextField *descLbl = [NSTextField labelWithString:[self tr:
-        @"Universal SCSI Bus Manager für macOS.\n© 2026 Tom Conrads & Gemini · GNU GPL v3\n\n🥚 Finde das Osterei..."
+        @"Universal SCSI Bus Manager für macOS.\n© 2026 Tom Conrads & Gemini · GNU GPL v3\nHAFTUNGSAUSSCHLUSS: Nutzung auf eigenes Risiko!"
         en:
-        @"Universal SCSI Bus Manager for macOS.\n© 2026 Tom Conrads & Gemini · GNU GPL v3\n\n🥚 Find the Easter egg..."]];
-    descLbl.font = [NSFont systemFontOfSize:12];
+        @"Universal SCSI Bus Manager for macOS.\n© 2026 Tom Conrads & Gemini · GNU GPL v3\nDISCLAIMER: Use at your own risk!"]];
+    descLbl.font = [NSFont systemFontOfSize:11.5];
     descLbl.alignment = NSTextAlignmentCenter;
-    descLbl.frame = NSMakeRect(20, 42, 380, 64);
+    descLbl.frame = NSMakeRect(20, 44, 380, 66);
     [v addSubview:descLbl];
 
     bigBunny.target = self;
@@ -1884,7 +2170,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 
                 [[[NSGradient alloc] initWithStartingColor:[NSColor colorWithCalibratedRed:1.0 green:0.96 blue:0.75 alpha:1.0]
                                                endingColor:[NSColor colorWithCalibratedRed:0.95 green:0.32 blue:0.04 alpha:0.95]]
-                 drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 108, 152, 216, 102)] relativeCenterPosition:NSMakePoint(0.0, -0.1)];
+                 drawInBezierPath:[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(cx - 108, 152, 216, 102)] relativeCenterPosition:NSZeroPoint];
                 [[NSColor colorWithCalibratedRed:1.0 green:0.88 blue:0.45 alpha:0.85] setFill];
                 for (NSValue *val in @[[NSValue valueWithRect:NSMakeRect(cx - 88, 164, 76, 48)], [NSValue valueWithRect:NSMakeRect(cx + 12, 164, 76, 48)],
                                        [NSValue valueWithRect:NSMakeRect(cx - 56, 182, 112, 56)]])
@@ -1930,4 +2216,3 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 }
 
 @end
-
