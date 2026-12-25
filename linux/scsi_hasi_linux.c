@@ -277,9 +277,24 @@ static gboolean on_worker_finished(gpointer data) {
 static gpointer worker_thread_func(gpointer data) {
     WorkerTask* wt = (WorkerTask*)data;
     if (wt->mode == 1) {
-        uint8_t cdb[6] = {0x04, 0, 0, 0, 0, 0}, sense[32] = {0};
-        gboolean ok = send_sg_io(wt->dev.sgDev, cdb, 6, SG_DXFER_NONE, NULL, 0, sense, 3600000);
-        snprintf(wt->doneMsg, sizeof(wt->doneMsg), "SCSI FORMAT UNIT (0x04): %s (Sense=0x%X ASC=0x%02X)",
+        uint8_t cdb[6] = {0x04, 0x02, 0, 0, 0, 0}, sense[32] = {0};
+        gboolean ok = send_sg_io(wt->dev.sgDev, cdb, 6, SG_DXFER_NONE, NULL, 0, sense, 30000);
+        if (ok) {
+            for (int t = 0; t < 3600; t++) {
+                sleep(2);
+                uint8_t req[6] = {0x03, 0, 0, 0, 32, 0}, sb[32] = {0};
+                send_sg_io(wt->dev.sgDev, req, 6, SG_DXFER_FROM_DEV, sb, 32, NULL, 5000);
+                if ((sb[2] & 0x0F) == 0x02 && sb[12] == 0x04 && sb[13] == 0x04) {
+                    int pct = ((sb[16] << 8) | sb[17]) * 100 / 65535;
+                    char pmsg[128];
+                    snprintf(pmsg, sizeof(pmsg), "SCSI FORMAT UNIT (0x04): %d%%...", pct);
+                    g_idle_add((GSourceFunc)gtk_label_set_text, NULL);
+                    continue;
+                }
+                break;
+            }
+        }
+        snprintf(wt->doneMsg, sizeof(wt->doneMsg), "SCSI FORMAT UNIT (0x04 Immed): %s (Sense=0x%X ASC=0x%02X)",
                  ok ? "SUCCESS" : "Rejected", sense[2] & 0x0F, sense[12]);
     } else {
         int rc = system(wt->cmd);
