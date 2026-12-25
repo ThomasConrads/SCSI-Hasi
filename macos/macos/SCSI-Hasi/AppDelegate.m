@@ -1144,7 +1144,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
             if ((*devIf)->ObtainExclusiveAccess(devIf) == kIOReturnSuccess) {
                 SCSITaskInterface **taskIf = (*devIf)->CreateSCSITask(devIf);
                 if (taskIf) {
-                    SCSICommandDescriptorBlock cdb = {0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
+                    SCSICommandDescriptorBlock cdb = {0x04, 0x02, 0x00, 0x00, 0x00, 0x00};
                     (*taskIf)->SetCommandDescriptorBlock(taskIf, cdb, kSCSICDBSize_6Byte);
                     (*taskIf)->SetTimeoutDuration(taskIf, 3600000);
                     SCSITaskStatus taskStatus = kSCSITaskStatus_No_Status;
