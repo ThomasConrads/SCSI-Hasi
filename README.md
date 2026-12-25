@@ -48,7 +48,7 @@ Don't want to compile from source? Grab the pre-built binaries directly from the
     ```
     or right-click `SCSI-Hasi.app` → **Open**.
 * **Windows (XP x86 & Win 7/10/11 x64):** SCSI-Hasi-Windows.zip
-* **Linux (x86_64):** `SCSI-Hasi-Linux-x86_64` *(Coming soon)*
+* **Linux (x86_64 GTK3 + SG_IO):** 1-Click Installer (`linux/install.sh`) & Standalone AppImage Builder (`linux/build_appimage.sh`) — see [`linux/README.md`](linux/README.md)
 
 ---
 
