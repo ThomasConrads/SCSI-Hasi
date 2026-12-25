@@ -457,9 +457,24 @@ static DWORD WINAPI workerThreadProc(LPVOID lp) {
         }
     } else if (wa->mode == 1) {
         dismountAndUnlockDisk(&wa->dev);
-        UCHAR cdb[6] = {0x04, 0, 0, 0, 0, 0}, sense[32] = {0};
+        UCHAR cdb[6] = {0x04, 0x02, 0, 0, 0, 0}, sense[32] = {0};
         BOOL ok = sendScsiCdbDev(&wa->dev, cdb, 6, SCSI_IOCTL_DATA_UNSPECIFIED, NULL, 0, sense);
-        swprintf(g_workerMsg, 256, L"SCSI FORMAT UNIT (0x04): %s (SenseKey=0x%X ASC=0x%02X)", ok ? L"SUCCESS" : L"Rejected", sense[2] & 0x0F, sense[12]);
+        if (ok) {
+            for (int t = 0; t < 1800; t++) {
+                Sleep(2000);
+                UCHAR req[6] = {0x03, 0, 0, 0, 32, 0}, sb[32] = {0};
+                sendScsiCdbDev(&wa->dev, req, 6, SCSI_IOCTL_DATA_IN, sb, 32, NULL);
+                if ((sb[2] & 0x0F) == 0x02 && sb[12] == 0x04 && sb[13] == 0x04) {
+                    int pct = ((sb[16] << 8) | sb[17]) * 100 / 65535;
+                    wchar_t pmsg[128];
+                    swprintf(pmsg, 128, L"SCSI FORMAT UNIT (0x04): %d%%...", pct);
+                    setStatus(pmsg);
+                    continue;
+                }
+                break;
+            }
+        }
+        swprintf(g_workerMsg, 256, L"SCSI FORMAT UNIT (0x04 Immed): %s (SenseKey=0x%X ASC=0x%02X)", ok ? L"SUCCESS" : L"Rejected", sense[2] & 0x0F, sense[12]);
     } else if (wa->mode == 2) {
         HANDLE hIn = CreateFileW(wa->dev.devNode, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         HANDLE hOut = CreateFileW(wa->outPath, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
