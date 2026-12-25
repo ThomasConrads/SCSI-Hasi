@@ -33,19 +33,47 @@ typedef struct {
     gboolean isSystemLocked;
 } ScsiDev;
 
+typedef struct {
+    int mode; // 0 = ZeroFill, 1 = CDB 0x04, 2 = Format, 3 = Backup
+    ScsiDev dev;
+    char cmd[768];
+    char doneMsg[256];
+} WorkerTask;
+
 static ScsiHost g_hosts[32];
 static int g_hostCount = 0;
 static ScsiDev g_devs[128];
 static int g_devCount = 0;
 static gboolean g_en = FALSE;
+static gboolean g_busy = FALSE;
+static guint g_pulseTimer = 0;
 
-static GtkWidget *g_win, *g_combo, *g_tree, *g_status;
+static GtkWidget *g_win, *g_combo, *g_tree, *g_prog, *g_status;
 static GtkWidget *g_bRescan, *g_bLang, *g_bHide, *g_bAbout, *g_bEject, *g_bSwp, *g_bFmt, *g_bLLFmt, *g_bBackup, *g_bSpeed;
 static GtkTreeStore *g_store;
 static GtkStatusIcon *g_tray = NULL;
 
 static const char* tr(const char* de, const char* en) { return g_en ? en : de; }
 static void set_status(const char* s) { gtk_label_set_text(GTK_LABEL(g_status), s); }
+
+static gboolean pulse_prog(gpointer data) {
+    if (!g_busy) return FALSE;
+    gtk_progress_bar_pulse(GTK_PROGRESS_BAR(g_prog));
+    return TRUE;
+}
+
+static void set_busy(gboolean busy) {
+    g_busy = busy;
+    if (busy) {
+        gtk_widget_show(g_prog);
+        if (!g_pulseTimer) g_pulseTimer = g_timeout_add(80, pulse_prog, NULL);
+    } else {
+        if (g_pulseTimer) { g_source_remove(g_pulseTimer); g_pulseTimer = 0; }
+        gtk_widget_hide(g_prog);
+    }
+    GtkWidget* btns[] = {g_bRescan, g_bEject, g_bSwp, g_bFmt, g_bLLFmt, g_bBackup, g_bSpeed};
+    for (int i = 0; i < 7; i++) gtk_widget_set_sensitive(btns[i], !busy);
+}
 
 static void read_sysfs_line(const char* path, char* out, size_t maxLen) {
     out[0] = 0;
@@ -98,34 +126,6 @@ static void scan_hosts_and_devices(void) {
     g_devCount = 0;
     gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(g_combo));
 
-    DIR* dh = opendir("/sys/class/scsi_host");
-    if (dh) {
-        struct dirent* de;
-        while ((de = readdir(dh)) != NULL && g_hostCount < 32) {
-            if (strncmp(de->d_name, "host", 4) != 0) continue;
-            int hnum = atoi(de->d_name + 4);
-            char pProc[256], procName[128];
-            snprintf(pProc, sizeof(pProc), "/sys/class/scsi_host/host%d/proc_name", hnum);
-            read_sysfs_line(pProc, procName, sizeof(procName));
-            if (!procName[0]) strcpy(procName, "SCSI Host");
-
-            gboolean isSata = (strstr(procName, "ahci") || strstr(procName, "ata") || strstr(procName, "nvme"));
-            g_hosts[g_hostCount].host = hnum;
-            g_hosts[g_hostCount].isSataOrSystem = isSata;
-            snprintf(g_hosts[g_hostCount].name, sizeof(g_hosts[g_hostCount].name),
-                     "Host %d — %s%s", hnum, procName, isSata ? " [SATA/Intern]" : "");
-            g_hostCount++;
-        }
-        closedir(dh);
-    }
-
-    int defaultIdx = 0;
-    for (int i = 0; i < g_hostCount; i++) {
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(g_combo), g_hosts[i].name);
-        if (!g_hosts[i].isSataOrSystem && defaultIdx == 0) defaultIdx = i;
-    }
-    if (g_hostCount > 0) gtk_combo_box_set_active(GTK_COMBO_BOX(g_combo), defaultIdx);
-
     DIR* dd = opendir("/sys/bus/scsi/devices");
     if (dd) {
         struct dirent* de;
@@ -143,10 +143,6 @@ static void scan_hosts_and_devices(void) {
             snprintf(path, sizeof(path), "%s/rev", base);    read_sysfs_line(path, d->rev, sizeof(d->rev));
             snprintf(path, sizeof(path), "%s/type", base);   read_sysfs_line(path, tmp, sizeof(tmp));
             d->type = atoi(tmp);
-
-            for (int i = 0; i < g_hostCount; i++) {
-                if (g_hosts[i].host == h && g_hosts[i].isSataOrSystem) d->isSystemLocked = TRUE;
-            }
 
             snprintf(path, sizeof(path), "%s/scsi_generic", base);
             DIR* sgDir = opendir(path);
@@ -182,6 +178,43 @@ static void scan_hosts_and_devices(void) {
         }
         closedir(dd);
     }
+
+    DIR* dh = opendir("/sys/class/scsi_host");
+    if (dh) {
+        struct dirent* de;
+        while ((de = readdir(dh)) != NULL && g_hostCount < 32) {
+            if (strncmp(de->d_name, "host", 4) != 0) continue;
+            int hnum = atoi(de->d_name + 4);
+            char pProc[256], procName[128];
+            snprintf(pProc, sizeof(pProc), "/sys/class/scsi_host/host%d/proc_name", hnum);
+            read_sysfs_line(pProc, procName, sizeof(procName));
+            if (!procName[0]) strcpy(procName, "SCSI Host");
+
+            gboolean isSata = (strstr(procName, "ahci") || strstr(procName, "ata") || strstr(procName, "nvme"));
+            gboolean hasDevs = FALSE;
+            for (int k = 0; k < g_devCount; k++) {
+                if (g_devs[k].host == hnum) {
+                    hasDevs = TRUE;
+                    if (isSata) g_devs[k].isSystemLocked = TRUE;
+                }
+            }
+            if (isSata && !hasDevs) continue; // Hide empty SATA ports
+
+            g_hosts[g_hostCount].host = hnum;
+            g_hosts[g_hostCount].isSataOrSystem = isSata;
+            snprintf(g_hosts[g_hostCount].name, sizeof(g_hosts[g_hostCount].name),
+                     "Host %d — %s%s", hnum, procName, isSata ? " [SATA/Intern]" : "");
+            g_hostCount++;
+        }
+        closedir(dh);
+    }
+
+    int defaultIdx = 0;
+    for (int i = 0; i < g_hostCount; i++) {
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(g_combo), g_hosts[i].name);
+        if (!g_hosts[i].isSataOrSystem && defaultIdx == 0) defaultIdx = i;
+    }
+    if (g_hostCount > 0) gtk_combo_box_set_active(GTK_COMBO_BOX(g_combo), defaultIdx);
 }
 
 static void refresh_tree(void) {
@@ -229,6 +262,41 @@ static void refresh_tree(void) {
         }
     }
     gtk_tree_view_expand_all(GTK_TREE_VIEW(g_tree));
+}
+
+static gboolean on_worker_finished(gpointer data) {
+    WorkerTask* wt = (WorkerTask*)data;
+    set_busy(FALSE);
+    scan_hosts_and_devices();
+    refresh_tree();
+    set_status(wt->doneMsg);
+    free(wt);
+    return FALSE;
+}
+
+static gpointer worker_thread_func(gpointer data) {
+    WorkerTask* wt = (WorkerTask*)data;
+    if (wt->mode == 1) {
+        uint8_t cdb[6] = {0x04, 0, 0, 0, 0, 0}, sense[32] = {0};
+        gboolean ok = send_sg_io(wt->dev.sgDev, cdb, 6, SG_DXFER_NONE, NULL, 0, sense, 3600000);
+        snprintf(wt->doneMsg, sizeof(wt->doneMsg), "SCSI FORMAT UNIT (0x04): %s (Sense=0x%X ASC=0x%02X)",
+                 ok ? "SUCCESS" : "Rejected", sense[2] & 0x0F, sense[12]);
+    } else {
+        int rc = system(wt->cmd);
+        if (wt->mode == 0) {
+            snprintf(wt->doneMsg, sizeof(wt->doneMsg), "%s",
+                     rc == 0 ? tr("Zero-Fill abgeschlossen.", "Zero-Fill finished.") : "Zero-Fill failed");
+        } else if (wt->mode == 2) {
+            snprintf(wt->doneMsg, sizeof(wt->doneMsg), "%s",
+                     rc == 0 ? tr("Formatierung abgeschlossen.", "Formatting completed.")
+                             : tr("Fehler beim Formatieren (mkfs/parted prüfen).", "Format error (check mkfs/parted)."));
+        } else if (wt->mode == 3) {
+            snprintf(wt->doneMsg, sizeof(wt->doneMsg), "%s",
+                     rc == 0 ? tr("1:1 Backup abgeschlossen.", "1:1 Backup complete.") : "Backup failed");
+        }
+    }
+    g_idle_add(on_worker_finished, wt);
+    return NULL;
 }
 
 static ScsiDev* get_selected_dev(void) {
@@ -314,7 +382,9 @@ static void on_format(GtkWidget* w, gpointer data) {
 
     GtkWidget* dlg = gtk_dialog_new_with_buttons(tr("Partitionieren & Formatieren", "Partition & Format"),
         GTK_WINDOW(g_win), GTK_DIALOG_MODAL, tr("Starten", "Start"), GTK_RESPONSE_ACCEPT, tr("Abbrechen", "Cancel"), GTK_RESPONSE_CANCEL, NULL);
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 380, 210);
     GtkWidget* box = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 10);
 
     GtkWidget* cbScheme = gtk_combo_box_text_new();
     gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(cbScheme), "gpt");
@@ -338,18 +408,18 @@ static void on_format(GtkWidget* w, gpointer data) {
         const char* sch = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(cbScheme));
         const char* fs  = gtk_combo_box_text_get_active_text(GTK_COMBO_BOX_TEXT(cbFs));
         const char* lbl = gtk_entry_get_text(GTK_ENTRY(entry));
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd),
+        WorkerTask* wt = calloc(1, sizeof(WorkerTask));
+        wt->mode = 2;
+        wt->dev = *d;
+        snprintf(wt->cmd, sizeof(wt->cmd),
                  "umount %s* 2>/dev/null; parted -s %s mklabel %s mkpart primary 0%% 100%% && sleep 1 && "
                  "if [ \"%s\" = \"vfat\" ]; then mkfs.vfat -F 32 -n \"%s\" %s1; "
                  "elif [ \"%s\" = \"xfs\" ] || [ \"%s\" = \"btrfs\" ] || [ \"%s\" = \"reiserfs\" ]; then mkfs.%s -f -L \"%s\" %s1; "
                  "else mkfs.%s -F -L \"%s\" %s1; fi",
                  d->blkDev, d->blkDev, sch, fs, lbl, d->blkDev, fs, fs, fs, fs, lbl, d->blkDev, fs, lbl, d->blkDev);
-        int rc = system(cmd);
-        scan_hosts_and_devices();
-        refresh_tree();
-        set_status(rc == 0 ? tr("Formatierung abgeschlossen.", "Formatting completed.")
-                           : tr("Fehler beim Formatieren (mkfs/parted prüfen).", "Format error (check mkfs/parted)."));
+        set_busy(TRUE);
+        set_status(tr("Partitioniere & formatiere im Hintergrund...", "Partitioning & formatting in background..."));
+        g_thread_new("fmt-worker", worker_thread_func, wt);
     }
     gtk_widget_destroy(dlg);
 }
@@ -362,16 +432,19 @@ static void on_llfmt(GtkWidget* w, gpointer data) {
                  "YES = Full Sector Zero-Fill (0x00) | NO = Hardware SCSI FORMAT UNIT (0x04)\n(Use at your own risk!)"));
     int r = gtk_dialog_run(GTK_DIALOG(md));
     gtk_widget_destroy(md);
-    if (r == GTK_RESPONSE_YES) {
-        char cmd[256];
-        snprintf(cmd, sizeof(cmd), "umount %s* 2>/dev/null; dd if=/dev/zero of=%s bs=1M status=none", d->blkDev, d->blkDev);
-        set_status(tr("Schreibe Nullen (0x00)...", "Zero-filling sectors (0x00)..."));
-        int rc = system(cmd);
-        set_status(rc == 0 ? tr("Zero-Fill abgeschlossen.", "Zero-Fill finished.") : "dd failed");
-    } else if (r == GTK_RESPONSE_NO && d->sgDev[0]) {
-        uint8_t cdb[6] = {0x04, 0, 0, 0, 0, 0}, sense[32] = {0};
-        gboolean ok = send_sg_io(d->sgDev, cdb, 6, SG_DXFER_NONE, NULL, 0, sense, 3600000);
-        set_status(ok ? "SCSI FORMAT UNIT (0x04) SUCCESS" : "SCSI FORMAT UNIT Rejected");
+    if (r == GTK_RESPONSE_YES || r == GTK_RESPONSE_NO) {
+        WorkerTask* wt = calloc(1, sizeof(WorkerTask));
+        wt->dev = *d;
+        if (r == GTK_RESPONSE_YES) {
+            wt->mode = 0;
+            snprintf(wt->cmd, sizeof(wt->cmd), "umount %s* 2>/dev/null; dd if=/dev/zero of=%s bs=1M status=none", d->blkDev, d->blkDev);
+            set_status(tr("Schreibe Nullen (0x00) im Hintergrund...", "Zero-filling sectors (0x00) in background..."));
+        } else {
+            wt->mode = 1;
+            set_status(tr("Sende Hardware SCSI FORMAT UNIT (0x04)...", "Executing Hardware SCSI FORMAT UNIT (0x04)..."));
+        }
+        set_busy(TRUE);
+        g_thread_new("llfmt-worker", worker_thread_func, wt);
     }
 }
 
@@ -383,11 +456,14 @@ static void on_backup(GtkWidget* w, gpointer data) {
     gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(fc), "SCSI_Backup.img");
     if (gtk_dialog_run(GTK_DIALOG(fc)) == GTK_RESPONSE_ACCEPT) {
         char* out = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(fc));
-        char cmd[512];
-        snprintf(cmd, sizeof(cmd), "dd if=%s of=\"%s\" bs=1M status=none", d->blkDev, out);
-        int rc = system(cmd);
+        WorkerTask* wt = calloc(1, sizeof(WorkerTask));
+        wt->mode = 3;
+        wt->dev = *d;
+        snprintf(wt->cmd, sizeof(wt->cmd), "dd if=%s of=\"%s\" bs=1M status=none", d->blkDev, out);
         g_free(out);
-        set_status(rc == 0 ? tr("1:1 Backup fertig.", "1:1 Backup complete.") : "Backup failed");
+        set_busy(TRUE);
+        set_status(tr("Erstelle 1:1 Backup im Hintergrund...", "Creating 1:1 backup in background..."));
+        g_thread_new("backup-worker", worker_thread_func, wt);
     }
     gtk_widget_destroy(fc);
 }
@@ -413,22 +489,131 @@ static void on_speed(GtkWidget* w, gpointer data) {
     set_status(msg);
 }
 
-static void on_about(GtkWidget* w, gpointer data) {
-    GtkWidget* ad = gtk_message_dialog_new(GTK_WINDOW(g_win), GTK_DIALOG_MODAL, GTK_MESSAGE_INFO, GTK_BUTTONS_YES_NO,
-        "%s", tr("SCSI-Hasi v1.0 für Linux (GTK3 + SG_IO)\nCopyright (c) 2026 Tom Conrads & Gemini (GPL-3.0)\n"
-                 "HAFTUNGSAUSSCHLUSS: Nutzung auf eigenes Risiko!\n\n"
-                 "Klicke auf JA für die Heilige Handgranate von Antiochia!",
-                 "SCSI-Hasi v1.0 for Linux (GTK3 + SG_IO)\nCopyright (c) 2026 Tom Conrads & Gemini (GPL-3.0)\n"
-                 "DISCLAIMER: Use at your own risk!\n\n"
-                 "Click YES for the Holy Hand Grenade of Antioch!"));
-    if (gtk_dialog_run(GTK_DIALOG(ad)) == GTK_RESPONSE_YES) {
-        GtkWidget* eg = gtk_message_dialog_new(GTK_WINDOW(g_win), GTK_DIALOG_MODAL, GTK_MESSAGE_WARNING, GTK_BUTTONS_OK,
-            "%s", tr("\"Eins... zwei... fünf!\" — \"Drei, Herr!\" — \"DREI!\" — BOOOOM! \"Lauft weg!\"",
-                     "\"One... two... five!\" — \"Three, sir!\" — \"THREE!\" — BOOOOM! \"Run away!\""));
-        gtk_dialog_run(GTK_DIALOG(eg));
-        gtk_widget_destroy(eg);
+static int g_eggStep = 0, g_eggRx = 20, g_eggDir = 4, g_eggGx = 540;
+static GdkPixbuf* g_eggPix = NULL;
+
+static gboolean on_egg_draw(GtkWidget* w, cairo_t* cr, gpointer data) {
+    cairo_set_source_rgb(cr, 0.06, 0.08, 0.06);
+    cairo_paint(cr);
+
+    cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+    cairo_set_font_size(cr, 14);
+    cairo_set_source_rgb(cr, 0.45, 1.0, 0.45);
+    cairo_move_to(cr, 20, 28);
+    cairo_show_text(cr, tr("Monty Python — Das Killerkaninchen von Caerbannog",
+                           "Monty Python — Killer Rabbit of Caerbannog"));
+
+    cairo_set_font_size(cr, 13);
+    const char* line = "";
+    if (g_eggStep < 45) {
+        cairo_set_source_rgb(cr, 1.0, 0.9, 0.45);
+        line = tr("\"Seht euch nur die Knochen an!\" — Zieht die Heilige Handgranate...",
+                  "\"Look at the bones!\" — Pulling out the Holy Hand Grenade...");
+    } else if (g_eggStep < 95) {
+        cairo_set_source_rgb(cr, 1.0, 0.9, 0.45);
+        line = tr("\"Eins... zwei... fünf!\" — \"Drei, Herr!\" — \"DREI!\"",
+                  "\"One... two... five!\" — \"Three, sir!\" — \"THREE!\"");
+    } else {
+        cairo_set_source_rgb(cr, 1.0, 0.35, 0.35);
+        line = tr("BOOOOM! \"Lauft weg! Lauft weg!\"",
+                  "BOOOOM! \"Run away! Run away!\"");
     }
-    gtk_widget_destroy(ad);
+    cairo_move_to(cr, 20, 56);
+    cairo_show_text(cr, line);
+
+    int hop = (g_eggStep % 10 < 5) ? 0 : -12;
+    if (g_eggPix) {
+        gdk_cairo_set_source_pixbuf(cr, g_eggPix, g_eggRx, 110 + hop);
+        cairo_paint(cr);
+    }
+    if (g_eggStep >= 45 && g_eggStep < 95) {
+        cairo_set_source_rgb(cr, 1.0, 0.8, 0.0);
+        cairo_arc(cr, g_eggGx, 134, 12, 0, 2 * G_PI);
+        cairo_fill(cr);
+    }
+    return FALSE;
+}
+
+static gboolean on_egg_tick(gpointer data) {
+    GtkWidget* ew = (GtkWidget*)data;
+    if (!GTK_IS_WIDGET(ew)) return FALSE;
+    g_eggStep++;
+    g_eggRx += g_eggDir;
+    if (g_eggRx > 220) g_eggDir = -4;
+    if (g_eggRx < 20)  g_eggDir = 4;
+    if (g_eggStep > 45 && g_eggGx > g_eggRx + 30) g_eggGx -= 9;
+    if (g_eggStep == 95) {
+        int x, y;
+        gtk_window_get_position(GTK_WINDOW(ew), &x, &y);
+        for (int s = 0; s < 10; s++) {
+            gtk_window_move(GTK_WINDOW(ew), x + ((s % 2) ? 10 : -10), y);
+            while (gtk_events_pending()) gtk_main_iteration();
+            g_usleep(25000);
+        }
+        gtk_window_move(GTK_WINDOW(ew), x, y);
+    }
+    gtk_widget_queue_draw(ew);
+    return TRUE;
+}
+
+static void launch_easter_egg(void) {
+    g_eggStep = 0; g_eggRx = 20; g_eggDir = 4; g_eggGx = 540;
+    if (!g_eggPix) {
+        g_eggPix = gdk_pixbuf_new_from_file_at_size("/usr/share/pixmaps/scsi-hasi.png", 56, 56, NULL);
+    }
+    GtkWidget* ew = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(ew), tr("Die Heilige Handgranate von Antiochia", "Holy Hand Grenade of Antioch"));
+    gtk_window_set_default_size(GTK_WINDOW(ew), 600, 220);
+    gtk_window_set_transient_for(GTK_WINDOW(ew), GTK_WINDOW(g_win));
+    GtkWidget* da = gtk_drawing_area_new();
+    gtk_container_add(GTK_CONTAINER(ew), da);
+    g_signal_connect(da, "draw", G_CALLBACK(on_egg_draw), NULL);
+    guint tid = g_timeout_add(75, on_egg_tick, ew);
+    g_signal_connect_swapped(ew, "destroy", G_CALLBACK(g_source_remove), GUINT_TO_POINTER(tid));
+    gtk_widget_show_all(ew);
+}
+
+static int g_aboutClicks = 0;
+static gboolean on_about_icon_click(GtkWidget* w, GdkEventButton* ev, gpointer dlg) {
+    g_aboutClicks++;
+    if (g_aboutClicks >= 3) {
+        gtk_widget_destroy(GTK_WIDGET(dlg));
+        launch_easter_egg();
+    }
+    return TRUE;
+}
+
+static void on_about(GtkWidget* w, gpointer data) {
+    g_aboutClicks = 0;
+    GtkWidget* dlg = gtk_dialog_new_with_buttons(tr("Über SCSI-Hasi", "About SCSI-Hasi"),
+        GTK_WINDOW(g_win), GTK_DIALOG_MODAL, "OK", GTK_RESPONSE_OK, NULL);
+    GtkWidget* box = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    gtk_container_set_border_width(GTK_CONTAINER(box), 14);
+
+    GtkWidget* hbox = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+    GdkPixbuf* pb = gdk_pixbuf_new_from_file_at_size("/usr/share/pixmaps/scsi-hasi.png", 64, 64, NULL);
+    GtkWidget* img = pb ? gtk_image_new_from_pixbuf(pb) : gtk_image_new_from_icon_name("drive-harddisk", GTK_ICON_SIZE_DIALOG);
+    GtkWidget* ebox = gtk_event_box_new();
+    gtk_container_add(GTK_CONTAINER(ebox), img);
+    g_signal_connect(ebox, "button-press-event", G_CALLBACK(on_about_icon_click), dlg);
+
+    GtkWidget* lbl = gtk_label_new(tr(
+        "SCSI-Hasi v1.0 für Linux (GTK3 + SG_IO)\n"
+        "Universeller SCSI-Bus-Manager & Raw-Pass-Through-Tool\n\n"
+        "Copyright (c) 2026 Tom Conrads & Gemini (GPL-3.0)\n"
+        "HAFTUNGSAUSSCHLUSS: Nutzung auf eigenes Risiko!",
+        "SCSI-Hasi v1.0 for Linux (GTK3 + SG_IO)\n"
+        "Universal SCSI Bus Manager & Raw Pass-Through Utility\n\n"
+        "Copyright (c) 2026 Tom Conrads & Gemini (GPL-3.0)\n"
+        "DISCLAIMER: Use at your own risk!"));
+    gtk_label_set_xalign(GTK_LABEL(lbl), 0.0);
+
+    gtk_box_pack_start(GTK_BOX(hbox), ebox, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(hbox), lbl, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(box), hbox, TRUE, TRUE, 0);
+    gtk_widget_show_all(dlg);
+    gtk_dialog_run(GTK_DIALOG(dlg));
+    if (GTK_IS_WIDGET(dlg)) gtk_widget_destroy(dlg);
 }
 
 static void on_lang(GtkWidget* w, gpointer data) {
@@ -444,7 +629,7 @@ static void on_tray_click(GtkStatusIcon* icon, gpointer data) {
 static void on_hide(GtkWidget* w, gpointer data) {
     if (!g_tray) {
         G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-        g_tray = gtk_status_icon_new_from_file("/usr/local/share/icons/hicolor/128x128/apps/scsi-hasi.png");
+        g_tray = gtk_status_icon_new_from_file("/usr/share/pixmaps/scsi-hasi.png");
         gtk_status_icon_set_tooltip_text(g_tray, "SCSI-Hasi");
         g_signal_connect(g_tray, "activate", G_CALLBACK(on_tray_click), NULL);
         G_GNUC_END_IGNORE_DEPRECATIONS
@@ -455,7 +640,8 @@ static void on_hide(GtkWidget* w, gpointer data) {
 int main(int argc, char** argv) {
     gtk_init(&argc, &argv);
     g_win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_window_set_default_size(GTK_WINDOW(g_win), 780, 460);
+    gtk_window_set_default_size(GTK_WINDOW(g_win), 780, 470);
+    gtk_window_set_icon_from_file(GTK_WINDOW(g_win), "/usr/share/pixmaps/scsi-hasi.png", NULL);
     g_signal_connect(g_win, "destroy", G_CALLBACK(gtk_main_quit), NULL);
 
     GtkWidget* vbox = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
@@ -495,6 +681,9 @@ int main(int argc, char** argv) {
     gtk_box_pack_start(GTK_BOX(bot), g_bSpeed, TRUE, TRUE, 0);
     gtk_box_pack_start(GTK_BOX(vbox), bot, FALSE, FALSE, 0);
 
+    g_prog = gtk_progress_bar_new();
+    gtk_box_pack_start(GTK_BOX(vbox), g_prog, FALSE, FALSE, 0);
+
     g_status = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(g_status), 0.0);
     gtk_box_pack_start(GTK_BOX(vbox), g_status, FALSE, FALSE, 2);
@@ -519,6 +708,7 @@ int main(int argc, char** argv) {
                   "Ready — Use at your own risk. Double-click a drive for details."));
 
     gtk_widget_show_all(g_win);
+    gtk_widget_hide(g_prog);
     gtk_main();
     return 0;
 }

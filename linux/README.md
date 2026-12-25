@@ -1,15 +1,10 @@
 # 🐰 SCSI-Hasi for Linux (GTK3 + SG_IO)
 
-### Quick Build & Run (openSUSE / Debian / Ubuntu / Fedora)
+### 1-Click Build & Desktop Install (Debian / Ubuntu / openSUSE / Fedora)
 
-    # 1. Install build dependencies:
-    sudo zypper install -y git gcc gtk3-devel parted
-    # Debian/Ubuntu: sudo apt install -y git build-essential libgtk-3-dev parted
-
-    # 2. Clone, compile & launch:
+    sudo apt update && sudo apt install -y git   # (or: sudo zypper install -y git)
     git clone https://github.com/ThomasConrads/SCSI-Hasi.git
     cd SCSI-Hasi/linux
-    make
-    sudo ./scsi-hasi
+    sudo bash install.sh
 
-*(Optional: Run `sudo make install` to add SCSI-Hasi with its icon to your application menu.)*
+After running `sudo bash install.sh`, **SCSI-Hasi** appears directly in your application menu / dock with its bunny icon and Wayland/Polkit GUI permissions preconfigured.
