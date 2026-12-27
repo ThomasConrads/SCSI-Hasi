@@ -62,6 +62,13 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         [app refreshControllers];
     });
 }
+static void DiskAppearedCallback(DADiskRef disk, void *context) {
+    AppDelegate *app = (__bridge AppDelegate *)context;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [app refreshControllers];
+    });
+}
+
 
 @implementation AppDelegate
 
@@ -170,17 +177,33 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     if (!self.notifyPort) return;
     CFRunLoopSourceRef runLoopSource = IONotificationPortGetRunLoopSource(self.notifyPort);
     CFRunLoopAddSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopDefaultMode);
-
+    
     IOServiceAddMatchingNotification(self.notifyPort, kIOMatchedNotification,
                                      IOServiceMatching("IOSCSIPeripheralDeviceNub"),
                                      DeviceNotificationCallback, (__bridge void *)self, &_addedIter);
     DeviceNotificationCallback((__bridge void *)self, _addedIter);
-
+    
     IOServiceAddMatchingNotification(self.notifyPort, kIOTerminatedNotification,
                                      IOServiceMatching("IOSCSIPeripheralDeviceNub"),
                                      DeviceNotificationCallback, (__bridge void *)self, &_removedIter);
     DeviceNotificationCallback((__bridge void *)self, _removedIter);
+    
+    
+    DASessionRef daSess = DASessionCreate(kCFAllocatorDefault);
+    if (daSess) {
+        DARegisterDiskAppearedCallback(daSess, NULL, DiskAppearedCallback, (__bridge void *)self);
+        
+        DASessionScheduleWithRunLoop(daSess, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+        [[[NSWorkspace sharedWorkspace] notificationCenter] addObserverForName:NSWorkspaceDidMountNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+            [self refreshControllers];
+        }];
+        [[[NSWorkspace sharedWorkspace] notificationCenter] addObserverForName:NSWorkspaceDidUnmountNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+            [self refreshControllers];
+        }];
+    }
+
 }
+    
 - (void)setupUI {
     NSRect frame = NSMakeRect(0, 0, 995, 575);
     self.window = [[NSWindow alloc] initWithContentRect:frame
@@ -442,6 +465,7 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
 
 - (void)resetAndScanAction:(id)sender {
     self.statusLabel.stringValue = [self tr:@"Melde Volumes ab & setze SCSI-Targets zurück..." en:@"Unmounting volumes & resetting SCSI targets..."];
+    [self setControlsBusy:YES];
     NSInteger cIdx = self.controllerPopup.indexOfSelectedItem;
     NSArray *devs = (cIdx >= 0 && cIdx < (NSInteger)self.controllers.count) ? [self.controllers[cIdx].devices copy] : @[];
 
@@ -456,21 +480,26 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
                 [um waitUntilExit];
             }
         }
+        [NSThread sleepForTimeInterval:1.0];
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self triggerProbeWithClear:YES];
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [self triggerProbeWithClear:NO];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                 [self triggerProbeWithClear:NO];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
                     [self refreshControllers];
-                    self.statusLabel.stringValue = [self tr:@"Reset & Scan abgeschlossen." en:@"Reset & scan completed."];
-                });
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                    [self refreshControllers];
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        [self refreshControllers];
+                        [self setControlsBusy:NO];
+                        self.statusLabel.stringValue = [self tr:@"Reset & Scan abgeschlossen." en:@"Reset & scan completed."];
+                    });
                 });
             });
         });
     });
 }
+
+
+
 
 - (void)mountVolumesAction:(id)sender {
     NSDictionary *sel = [self selectedItemDict];
@@ -1575,10 +1604,15 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
                     NSMutableDictionary *row = [targetMap[@(i)] mutableCopy];
                     NSString *cacheKey = [NSString stringWithFormat:@"%d_%d", idx, i];
                     if ([row[@"bsdName"] length] > 0) {
+                        NSArray *newKids = row[@"children"];
+                        if (newKids.count == 0 && [self.bsdCache[cacheKey][@"children"] count] > 0) {
+                            row[@"children"] = self.bsdCache[cacheKey][@"children"];
+                        }
                         self.bsdCache[cacheKey] = @{@"bsdName": row[@"bsdName"], @"wholeBSD": row[@"wholeBSD"], @"bsd": row[@"bsd"], @"detail": row[@"detail"], @"children": row[@"children"] ?: @[]};
                     } else if (self.bsdCache[cacheKey]) {
                         [row addEntriesFromDictionary:self.bsdCache[cacheKey]];
                     }
+
                     row[@"id"] = [NSString stringWithFormat:@"%d", i];
                     row[@"present"] = @YES;
                     row[@"isInitiator"] = @NO;
@@ -1742,17 +1776,133 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
         IOObjectRelease(subIter);
     }
     if (daSession) CFRelease(daSession);
+    
+    if (result && wholeBSD.length == 0) {
+        NSDictionary *proto = (__bridge_transfer NSDictionary *)IORegistryEntrySearchCFProperty(root, kIOServicePlane, CFSTR("Protocol Characteristics"), kCFAllocatorDefault, kIORegistryIterateRecursively);
+        NSNumber *wantTarget = proto[@"SCSI Target Identifier"];
+        if (wantTarget) {
+            io_iterator_t mIter = 0;
+            if (IOServiceGetMatchingServices(0, IOServiceMatching("IOMedia"), &mIter) == KERN_SUCCESS) {
+                io_service_t med = 0;
+                while ((med = IOIteratorNext(mIter)) != 0) {
+                    CFBooleanRef wRef = IORegistryEntryCreateCFProperty(med, CFSTR("Whole"), kCFAllocatorDefault, 0);
+                    BOOL isW = (wRef && CFBooleanGetValue(wRef));
+                    if (wRef) CFRelease(wRef);
+                    if (isW) {
+                        NSDictionary *mProto = (__bridge_transfer NSDictionary *)IORegistryEntrySearchCFProperty(med, kIOServicePlane, CFSTR("Protocol Characteristics"), kCFAllocatorDefault, kIORegistryIterateRecursively | kIORegistryIterateParents);
+                        if ([mProto[@"Physical Interconnect"] isEqualToString:@"SCSI Parallel Interface"] &&
+                            [mProto[@"SCSI Target Identifier"] isEqualToNumber:wantTarget]) {
+                            wholeBSD = (__bridge_transfer NSString *)IORegistryEntryCreateCFProperty(med, CFSTR("BSD Name"), kCFAllocatorDefault, 0);
+                            NSNumber *sz = (__bridge_transfer NSNumber *)IORegistryEntryCreateCFProperty(med, CFSTR("Size"), kCFAllocatorDefault, 0);
+                            NSNumber *bs = (__bridge_transfer NSNumber *)IORegistryEntryCreateCFProperty(med, CFSTR("Preferred Block Size"), kCFAllocatorDefault, 0);
+                            totalBytes = [sz unsignedLongLongValue];
+                            blockSize = [bs unsignedLongLongValue];
+                        }
+                    }
+                    IOObjectRelease(med);
+                }
+                IOObjectRelease(mIter);
+            }
+        }
+    }
+
+
+
 
     if (result) {
         if (wholeBSD.length > 0) {
+            [parts removeAllObjects];
+            NSString *prefix = [wholeBSD stringByAppendingString:@"s"];
+            io_iterator_t pIter = 0;
+            if (IOServiceGetMatchingServices(0, IOServiceMatching("IOMedia"), &pIter) == KERN_SUCCESS) {
+                DASessionRef daP = DASessionCreate(kCFAllocatorDefault);
+                io_service_t pMed = 0;
+                while ((pMed = IOIteratorNext(pIter)) != 0) {
+                    CFBooleanRef wRef = IORegistryEntryCreateCFProperty(pMed, CFSTR("Whole"), kCFAllocatorDefault, 0);
+                    BOOL isW = (wRef && CFBooleanGetValue(wRef));
+                    if (wRef) CFRelease(wRef);
+                    NSString *pBSD = (__bridge_transfer NSString *)IORegistryEntryCreateCFProperty(pMed, CFSTR("BSD Name"), kCFAllocatorDefault, 0);
+                    if (!isW && [pBSD hasPrefix:prefix]) {
+                        NSNumber *sz = (__bridge_transfer NSNumber *)IORegistryEntryCreateCFProperty(pMed, CFSTR("Size"), kCFAllocatorDefault, 0);
+                        NSString *cHint = (__bridge_transfer NSString *)IORegistryEntryCreateCFProperty(pMed, CFSTR("Content"), kCFAllocatorDefault, 0) ?: @"Partition";
+                        NSString *vName = @"", *mState = @"○";
+                        if (daP) {
+                            DADiskRef dRef = DADiskCreateFromIOMedia(kCFAllocatorDefault, daP, pMed);
+                            if (dRef) {
+                                NSDictionary *desc = (__bridge_transfer NSDictionary *)DADiskCopyDescription(dRef);
+                                NSURL *mp = desc[(__bridge NSString *)kDADiskDescriptionVolumePathKey];
+                                vName = desc[(__bridge NSString *)kDADiskDescriptionVolumeNameKey] ?: (mp ? [mp.path lastPathComponent] : @"");
+                                mState = mp ? @"●" : @"○";
+                                CFRelease(dRef);
+                            }
+                        }
+                        if ([mState isEqualToString:@"○"]) {
+                            for (NSURL *u in [[NSFileManager defaultManager] mountedVolumeURLsIncludingResourceValuesForKeys:nil options:0]) {
+                                DASessionRef s2 = DASessionCreate(kCFAllocatorDefault);
+                                if (s2) {
+                                    DADiskRef d2 = DADiskCreateFromVolumePath(kCFAllocatorDefault, s2, (__bridge CFURLRef)u);
+                                    if (d2) {
+                                        const char *bn = DADiskGetBSDName(d2);
+                                        if (bn && [[NSString stringWithUTF8String:bn] isEqualToString:pBSD]) {
+                                            mState = @"●";
+                                            if (vName.length == 0) vName = [u.path lastPathComponent];
+                                        }
+                                        CFRelease(d2);
+                                    }
+                                    CFRelease(s2);
+                                }
+                            }
+                        }
+                        if ([mState isEqualToString:@"○"]) {
+                            for (NSURL *u in [[NSFileManager defaultManager] mountedVolumeURLsIncludingResourceValuesForKeys:nil options:0]) {
+                                DASessionRef s2 = DASessionCreate(kCFAllocatorDefault);
+                                if (s2) {
+                                    DADiskRef d2 = DADiskCreateFromVolumePath(kCFAllocatorDefault, s2, (__bridge CFURLRef)u);
+                                    if (d2) {
+                                        const char *bn = DADiskGetBSDName(d2);
+                                        if (bn && [[NSString stringWithUTF8String:bn] isEqualToString:pBSD]) {
+                                            mState = @"●";
+                                            if (vName.length == 0) vName = [u.path lastPathComponent];
+                                        }
+                                        CFRelease(d2);
+                                    }
+                                    CFRelease(s2);
+                                }
+                            }
+                        }
+
+                        NSString *pSz = [NSByteCountFormatter stringFromByteCount:[sz unsignedLongLongValue] countStyle:NSByteCountFormatterCountStyleDecimal];
+                        [parts addObject:@{
+                            @"id": [NSString stringWithFormat:@"↳ %@", pBSD],
+                            @"vendor": cHint,
+                            @"model": vName.length > 0 ? [NSString stringWithFormat:@"%@ %@", mState, vName] : [NSString stringWithFormat:@"%@ (%@)", mState, cHint],
+                            @"rev": @"",
+                            @"type": [self tr:@"Partition" en:@"Partition"],
+                            @"bsd": [NSString stringWithFormat:@"%@ (%@)", pBSD, pSz],
+                            @"bsdName": pBSD,
+                            @"wholeBSD": wholeBSD,
+                            @"detail": [NSString stringWithFormat:@"%@ · %@ · %@", pBSD, cHint, pSz],
+                            @"present": @YES,
+                            @"isInitiator": @NO,
+                            @"isPartition": @YES
+                        }];
+                    }
+                    IOObjectRelease(pMed);
+                }
+                
+                if (daP) CFRelease(daP);
+                IOObjectRelease(pIter);
+            }
+
+            [parts sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                return [a[@"bsdName"] compare:b[@"bsdName"] options:NSNumericSearch];
+            }];
+
             NSString *sizeStr = [NSByteCountFormatter stringFromByteCount:totalBytes countStyle:NSByteCountFormatterCountStyleDecimal];
             result[@"bsdName"] = wholeBSD;
             result[@"wholeBSD"] = wholeBSD;
             result[@"bsd"] = [NSString stringWithFormat:@"%@ (%@)", wholeBSD, sizeStr];
-            result[@"detail"] = [NSString stringWithFormat:@"%@ (%llu Bytes @ %llu B/Block)", sizeStr, totalBytes, blockSize];
-            [parts sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
-                return [a[@"bsdName"] compare:b[@"bsdName"] options:NSNumericSearch];
-            }];
+            result[@"detail"] = [NSString stringWithFormat:@"%@ (%llu Bytes @ %llu B/Block)", sizeStr, totalBytes, blockSize ?: 512ULL];
             result[@"children"] = parts;
         } else {
             result[@"bsdName"] = @"";
@@ -1763,6 +1913,8 @@ static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
     }
     return result;
 }
+
+
 
 - (NSString *)deviceTypeName:(int)code {
     switch (code) {
