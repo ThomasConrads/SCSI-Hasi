@@ -48,8 +48,11 @@
 @property (nonatomic, strong) NSWindow *prefsWindow;
 @property (nonatomic, assign) BOOL menuBarMode;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *bsdCache;
+@property (nonatomic, strong) NSButton *cancelJobBtn;
+@property (nonatomic, assign) BOOL jobCancelRequested;
 - (void)refreshControllers;
 - (void)setControlsBusy:(BOOL)busy;
+- (void)setControlsBusy:(BOOL)busy cancellable:(BOOL)cancellable;
 @end
 
 static void DeviceNotificationCallback(void *refCon, io_iterator_t iterator) {
@@ -323,20 +326,30 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
     self.statusLabel = [NSTextField labelWithString:@""];
     self.statusLabel.font = [NSFont systemFontOfSize:11];
     self.statusLabel.textColor = [NSColor secondaryLabelColor];
-    self.statusLabel.frame = NSMakeRect(20, 16, 725, 20);
+    self.statusLabel.frame = NSMakeRect(20, 16, 650, 20);
     [content addSubview:self.statusLabel];
 
-    self.progressBar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(765, 16, 210, 18)];
+    self.progressBar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(680, 16, 185, 18)];
     self.progressBar.style = NSProgressIndicatorStyleBar;
     self.progressBar.indeterminate = YES;
     self.progressBar.hidden = YES;
     [content addSubview:self.progressBar];
+
+    self.cancelJobBtn = [NSButton buttonWithTitle:[self tr:@"✕ Abbruch" en:@"✕ Cancel"] target:self action:@selector(cancelCurrentJobAction:)];
+    self.cancelJobBtn.bezelStyle = NSBezelStyleRounded;
+    self.cancelJobBtn.frame = NSMakeRect(872, 13, 103, 24);
+    self.cancelJobBtn.hidden = YES;
+    [content addSubview:self.cancelJobBtn];
 
     [self updateLocalization];
     [self.window makeKeyAndOrderFront:nil];
 }
 
 - (void)setControlsBusy:(BOOL)busy {
+    [self setControlsBusy:busy cancellable:NO];
+}
+
+- (void)setControlsBusy:(BOOL)busy cancellable:(BOOL)cancellable {
     NSArray *btns = @[self.mountBtn, self.unmountBtn, self.ejectBtn, self.partBtn,
                       self.formatBtn, self.llFormatBtn, self.backupBtn, self.restoreBtn,
                       self.speedBtn, self.resetBtn, self.scanBtn];
@@ -344,11 +357,32 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         b.enabled = !busy;
     }
     if (busy) {
+        self.jobCancelRequested = NO;
         self.progressBar.hidden = NO;
         [self.progressBar startAnimation:nil];
+        self.cancelJobBtn.hidden = NO;
+        self.cancelJobBtn.enabled = cancellable;
     } else {
         [self.progressBar stopAnimation:nil];
         self.progressBar.hidden = YES;
+        self.cancelJobBtn.hidden = YES;
+        self.cancelJobBtn.enabled = NO;
+    }
+}
+
+- (void)cancelCurrentJobAction:(id)sender {
+    self.jobCancelRequested = YES;
+    self.cancelJobBtn.enabled = NO;
+    self.statusLabel.stringValue = [self tr:@"Breche laufenden Vorgang ab..." en:@"Cancelling running operation..."];
+    [@"" writeToFile:@"/tmp/scsi_hasi_cancel" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+- (void)reprobeBSDMedia:(NSString *)bsdName {
+    if (bsdName.length == 0) return;
+    io_service_t media = IOServiceGetMatchingService(0, IOBSDNameMatching(0, 0, [bsdName UTF8String]));
+    if (media != 0) {
+        IOServiceRequestProbe(media, kIOServiceInteractionAllowed);
+        IOObjectRelease(media);
     }
 }
 
@@ -373,6 +407,7 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
     self.ejectBtn.title    = [self tr:@"Eject / Spin-Down" en:@"Eject / Spin-Down"];
     self.partBtn.title     = [self tr:@"Partitionieren..." en:@"Partition..."];
     self.formatBtn.title   = [self tr:@"Formatieren..." en:@"Format..."];
+    self.cancelJobBtn.title = [self tr:@"✕ Abbruch" en:@"✕ Cancel"];
     self.llFormatBtn.title = [self tr:@"LL-Format (00/04)..." en:@"LL-Format (00/04)..."];
     self.backupBtn.title   = [self tr:@"Backup .img" en:@"Backup .img"];
     self.restoreBtn.title  = [self tr:@"Restore .img/.hda" en:@"Restore .img/.hda"];
@@ -505,6 +540,14 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
     NSDictionary *sel = [self selectedItemDict];
     NSString *selBSD = sel[@"bsdName"];
     if (sel && [sel[@"isPartition"] boolValue] && selBSD.length > 0) {
+        NSString *mName = sel[@"model"] ?: @"";
+        NSString *vName = sel[@"vendor"] ?: @"";
+        if ([mName localizedCaseInsensitiveContainsString:@"EFI"] || [vName localizedCaseInsensitiveContainsString:@"C12A7328"]) {
+            self.statusLabel.stringValue = [NSString stringWithFormat:
+                [self tr:@"%@ ist eine versteckte EFI-Systempartition (nicht für den Finder bestimmt)."
+                      en:@"%@ is a hidden EFI System Partition (not meant to be mounted in Finder)."], selBSD];
+            return;
+        }
         [self runDiskutilArgs:@[@"mount", [NSString stringWithFormat:@"/dev/%@", selBSD]]
                    statusBusy:[NSString stringWithFormat:[self tr:@"Mounte %@..." en:@"Mounting %@..."], selBSD]
                    statusDone:[NSString stringWithFormat:[self tr:@"%@ gemountet." en:@"%@ mounted."], selBSD]];
@@ -901,10 +944,12 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
     });
 }
 - (void)runTrackedDDCommand:(NSString *)shellCmd targetBSD:(NSString *)bsdName titleBusy:(NSString *)busy titleDone:(NSString *)done {
-    [self setControlsBusy:YES];
+    [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/scsi_hasi_cancel" error:nil];
+    [self setControlsBusy:YES cancellable:YES];
     self.statusLabel.stringValue = [NSString stringWithFormat:@"%@ — 0%%...", busy];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDate *jobStart = [NSDate date];
         uint64_t totalBytes = 0;
         NSTask *info = [[NSTask alloc] init];
         info.launchPath = @"/usr/sbin/diskutil";
@@ -952,13 +997,23 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         NSAppleEventDescriptor *res = [script executeAndReturnError:&err];
         running = NO;
         [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/scsi_hasi_dd.log" error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/scsi_hasi_cancel" error:nil];
 
+        [self reprobeBSDMedia:bsdName];
+        [NSThread sleepForTimeInterval:0.5];
+        NSTimeInterval elapsed = [[NSDate date] timeIntervalSinceDate:jobStart];
+        BOOL ddOK = (res != nil && !err && !self.jobCancelRequested);
+        NSString *endMsg = ddOK
+            ? [NSString stringWithFormat:@"%@ — 100%%", done]
+            : (self.jobCancelRequested
+                ? [self tr:@"Vorgang vom Benutzer abgebrochen." en:@"Operation cancelled by user."]
+                : [self tr:@"Vorgang abgebrochen oder fehlgeschlagen." en:@"Operation cancelled or failed."]);
+        [self notifyJobDone:busy device:bsdName result:(ddOK ? done : endMsg) elapsed:elapsed];
         dispatch_async(dispatch_get_main_queue(), ^{
+            [self.bsdCache removeAllObjects];
             [self setControlsBusy:NO];
             [self refreshControllers];
-            self.statusLabel.stringValue = (res != nil && !err)
-                ? [NSString stringWithFormat:@"%@ — 100%%", done]
-                : [self tr:@"Vorgang abgebrochen oder fehlgeschlagen." en:@"Operation cancelled or failed."];
+            self.statusLabel.stringValue = endMsg;
         });
     });
 }
@@ -979,16 +1034,16 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
     alert.informativeText = [self tr:@"ACHTUNG: Überschreibt den gesamten Datenträger Sektor für Sektor mit Nullen (0x00) oder sendet ein echtes SCSI FORMAT UNIT (0x04).\n\nZum Bestätigen bitte 'NULLEN' (oder 'ZERO') eingeben:"
                                   en:@"WARNING: Overwrites the entire drive sector by sector with zeros (0x00) or sends a hardware SCSI FORMAT UNIT (0x04).\n\nType 'ZERO' (or 'NULLEN') to confirm:"];
 
-    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 340, 62)];
-    NSPopUpButton *modePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 32, 340, 26) pullsDown:NO];
+    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 410, 62)];
+    NSPopUpButton *modePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 32, 410, 26) pullsDown:NO];
     [modePopup addItemsWithTitles:@[
         [self tr:@"Zero-Fill (Komplett mit 0x00 überschreiben)" en:@"Zero-Fill (Overwrite all sectors with 0x00)"],
-        [self tr:@"Hardware SCSI FORMAT UNIT (CDB 0x04)" en:@"Hardware SCSI FORMAT UNIT (CDB 0x04)"],
+        [self tr:@"Hardware SCSI FORMAT UNIT (CDB 0x04 — ca. 1–2 Min./GB, kein Abbruch)" en:@"Hardware SCSI FORMAT UNIT (CDB 0x04 — ~1–2 min/GB, non-abortable)"],
         [self tr:@"SCSI MODE SELECT: Write-Protect (SWP) löschen" en:@"SCSI MODE SELECT: Clear Write-Protect (SWP)"]
     ]];
     [accessory addSubview:modePopup];
 
-    NSTextField *confirmField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 340, 24)];
+    NSTextField *confirmField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 410, 24)];
     confirmField.placeholderString = @"ZERO / NULLEN";
     [accessory addSubview:confirmField];
 
@@ -1016,6 +1071,7 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
                 @"        if n<=0: break\n"
                 @"        w+=n\n"
                 @"        open('/tmp/scsi_hasi_dd.log','w').write(str(w)+'\\n')\n"
+                @"        if os.path.exists('/tmp/scsi_hasi_cancel'): break\n"
                 @"    except OSError:\n"
                 @"        break\n"
                 @"os.close(f)\n", wholeBSD];
@@ -1093,23 +1149,99 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         return;
     }
 
+    NSAlert *modeAlert = [[NSAlert alloc] init];
+    modeAlert.messageText = [NSString stringWithFormat:[self tr:@"Backup-Modus für %@" en:@"Backup Mode for %@"], bsdName];
+    modeAlert.informativeText = [self tr:@"Wähle zwischen schnellem 1:1-Image oder dem Rescue-Modus (liest vorwärts & rückwärts um defekte Sektoren herum):"
+                                      en:@"Choose between fast 1:1 imaging or Rescue mode (reads forward & reverse around bad sectors):"];
+    NSPopUpButton *modePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 390, 26) pullsDown:NO];
+    [modePopup addItemsWithTitles:@[
+        [self tr:@"Standard 1:1 (Schnell, 1-MB-Blöcke)" en:@"Standard 1:1 (Fast, 1 MB blocks)"],
+        [self tr:@"Rescue-Modus (Vorwärts + Rückwärts bei defekten Sektoren)" en:@"Rescue Mode (Forward + Reverse on bad sectors)"]
+    ]];
+    modeAlert.accessoryView = modePopup;
+    [modeAlert addButtonWithTitle:[self tr:@"Zieldatei wählen..." en:@"Choose Destination..."]];
+    [modeAlert addButtonWithTitle:[self tr:@"Abbrechen" en:@"Cancel"]];
+    if ([modeAlert runModal] != NSAlertFirstButtonReturn) return;
+    BOOL rescue = (modePopup.indexOfSelectedItem == 1);
+
     NSSavePanel *panel = [NSSavePanel savePanel];
     panel.nameFieldStringValue = [NSString stringWithFormat:@"%@_%@.img", dev[@"vendor"] ?: @"SCSI", bsdName];
     if ([panel runModal] != NSModalResponseOK || !panel.URL) return;
 
-    NSString *outPath = [panel.URL.path stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"];
+    NSString *escOut = [[panel.URL.path stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"'" withString:@"\\'"];
+    NSString *pyCode = [NSString stringWithFormat:
+        @"import os, subprocess, plistlib\n"
+        @"dev = '/dev/r%@'\n"
+        @"out = '%@'\n"
+        @"rescue = %@\n"
+        @"total = 0\n"
+        @"try:\n"
+        @"    p = subprocess.run(['diskutil', 'info', '-plist', '/dev/%@'], capture_output=True)\n"
+        @"    total = int(plistlib.loads(p.stdout).get('TotalSize', 0))\n"
+        @"except Exception:\n"
+        @"    pass\n"
+        @"fi = os.open(dev, os.O_RDONLY)\n"
+        @"fo = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)\n"
+        @"if not rescue or total <= 0:\n"
+        @"    w = 0\n"
+        @"    while True:\n"
+        @"        if os.path.exists('/tmp/scsi_hasi_cancel'): break\n"
+        @"        buf = os.read(fi, 1048576)\n"
+        @"        if not buf: break\n"
+        @"        os.write(fo, buf)\n"
+        @"        w += len(buf)\n"
+        @"        open('/tmp/scsi_hasi_dd.log', 'w').write(str(w) + '\\n')\n"
+        @"else:\n"
+        @"    os.ftruncate(fo, total)\n"
+        @"    fwd, rev, rescued = 0, total, 0\n"
+        @"    step_big, step_sec = 65536, 512\n"
+        @"    while fwd < rev and not os.path.exists('/tmp/scsi_hasi_cancel'):\n"
+        @"        ch = min(step_big, rev - fwd)\n"
+        @"        try:\n"
+        @"            d = os.pread(fi, ch, fwd)\n"
+        @"            if not d: break\n"
+        @"            os.pwrite(fo, d, fwd); fwd += len(d); rescued += len(d)\n"
+        @"        except OSError:\n"
+        @"            stuck = False\n"
+        @"            while fwd < rev and not os.path.exists('/tmp/scsi_hasi_cancel'):\n"
+        @"                sl = min(step_sec, rev - fwd)\n"
+        @"                try:\n"
+        @"                    sd = os.pread(fi, sl, fwd)\n"
+        @"                    if not sd: stuck = True; break\n"
+        @"                    os.pwrite(fo, sd, fwd); fwd += len(sd); rescued += len(sd)\n"
+        @"                except OSError:\n"
+        @"                    stuck = True; break\n"
+        @"            if stuck: break\n"
+        @"        open('/tmp/scsi_hasi_dd.log', 'w').write(str(rescued) + '\\n')\n"
+        @"    while rev > fwd and not os.path.exists('/tmp/scsi_hasi_cancel'):\n"
+        @"        ch = min(step_big, rev - fwd)\n"
+        @"        off = rev - ch\n"
+        @"        try:\n"
+        @"            d = os.pread(fi, ch, off)\n"
+        @"            if not d: break\n"
+        @"            os.pwrite(fo, d, off); rev = off; rescued += len(d)\n"
+        @"        except OSError:\n"
+        @"            while rev > fwd and not os.path.exists('/tmp/scsi_hasi_cancel'):\n"
+        @"                sl = min(step_sec, rev - fwd)\n"
+        @"                off = rev - sl\n"
+        @"                try:\n"
+        @"                    sd = os.pread(fi, sl, off)\n"
+        @"                    if not sd: rev = off; break\n"
+        @"                    os.pwrite(fo, sd, off); rev = off; rescued += len(sd)\n"
+        @"                except OSError:\n"
+        @"                    rev = off\n"
+        @"        open('/tmp/scsi_hasi_dd.log', 'w').write(str(rescued) + '\\n')\n"
+        @"os.close(fi); os.close(fo)\n",
+        bsdName, escOut, rescue ? @"True" : @"False", bsdName];
+    [pyCode writeToFile:@"/tmp/scsi_backup.py" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
     NSString *cmd = [NSString stringWithFormat:
-        @"diskutil unmountDisk force /dev/%@ >/dev/null 2>&1; "
-        @"python3 -c 'import os; fi=os.open(\"/dev/r%@\", os.O_RDONLY); fo=os.open(\"%@\", os.O_WRONLY|os.O_CREAT|os.O_TRUNC, 0o644); w=0\n"
-        @"while True:\n"
-        @" buf=os.read(fi, 1048576)\n"
-        @" if not buf: break\n"
-        @" os.write(fo, buf); w+=len(buf); open(\"/tmp/scsi_hasi_dd.log\",\"w\").write(str(w)+\"\\n\")\n"
-        @"os.close(fi); os.close(fo)'",
-        bsdName, bsdName, outPath];
+        @"diskutil unmountDisk force /dev/%@ >/dev/null 2>&1; python3 /tmp/scsi_backup.py", bsdName];
     [self runTrackedDDCommand:cmd
                     targetBSD:bsdName
-                    titleBusy:[NSString stringWithFormat:[self tr:@"1:1 Backup von %@" en:@"1:1 Backup of %@"], bsdName]
+                    titleBusy:rescue
+                        ? [NSString stringWithFormat:[self tr:@"Rescue-Backup von %@" en:@"Rescue Backup of %@"], bsdName]
+                        : [NSString stringWithFormat:[self tr:@"1:1 Backup von %@" en:@"1:1 Backup of %@"], bsdName]
                     titleDone:[NSString stringWithFormat:[self tr:@"Image-Backup gespeichert: %@" en:@"Image backup saved: %@"], panel.URL.lastPathComponent]];
 }
 
@@ -1147,6 +1279,7 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         @" buf=os.read(fi, 1048576)\n"
         @" if not buf: break\n"
         @" os.write(fo, buf); w+=len(buf); open(\"/tmp/scsi_hasi_dd.log\",\"w\").write(str(w)+\"\\n\")\n"
+        @" if os.path.exists(\"/tmp/scsi_hasi_cancel\"): break\n"
         @"os.close(fi); os.close(fo)'; "
         @"diskutil mountDisk /dev/%@ >/dev/null 2>&1",
         wholeBSD, inPath, wholeBSD, wholeBSD];
@@ -1387,9 +1520,11 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
 
 - (void)sendHardwareSCSIFormatUnitToBSD:(NSString *)bsdName {
     [self setControlsBusy:YES];
+
     self.statusLabel.stringValue = [self tr:@"Sende SCSI FORMAT UNIT (0x04)..." en:@"Sending SCSI FORMAT UNIT (0x04)..."];
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDate *fuStart = [NSDate date];
         NSTask *unmount = [[NSTask alloc] init];
         unmount.launchPath = @"/usr/sbin/diskutil";
         unmount.arguments = @[@"unmountDisk", @"force", [NSString stringWithFormat:@"/dev/%@", bsdName]];
@@ -1424,8 +1559,8 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
                             dispatch_async(dispatch_get_main_queue(), ^{
                                 if (hwFormatting) {
                                     self.statusLabel.stringValue = [NSString stringWithFormat:
-                                        [self tr:@"[%@] SCSI FORMAT UNIT (0x04): Bitte warten, Hardware formatiert intern... (%ds)"
-                                              en:@"[%@] SCSI FORMAT UNIT (0x04): Please wait, drive formatting internally... (%ds)"], ch, secs];
+                                        [self tr:@"[%@] SCSI FORMAT UNIT (0x04): Formatiert intern (ca. 1–2 Min./GB · Abbruch wg. Disk-FW nicht möglich)... (%ds)"
+                                              en:@"[%@] SCSI FORMAT UNIT (0x04): Drive formatting internally (~1–2 min/GB · abort disabled by FW)... (%ds)"], ch, secs];
                                 }
                             });
                         }
@@ -1474,7 +1609,15 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
             (*plugIn)->Release(plugIn);
         }
 
+        NSTimeInterval fuElapsed = [[NSDate date] timeIntervalSinceDate:fuStart];
+        NSString *fuStatus = ok
+            ? [self tr:@"SCSI FORMAT UNIT (0x04): 100% — erfolgreich beendet." en:@"SCSI FORMAT UNIT (0x04): 100% — finished successfully."]
+            : [NSString stringWithFormat:@"SCSI FORMAT UNIT: %@", msg];
+        [self notifyJobDone:@"SCSI FORMAT UNIT (0x04)" device:bsdName result:fuStatus elapsed:fuElapsed];
+        [self reprobeBSDMedia:bsdName];
+        [NSThread sleepForTimeInterval:0.5];
         dispatch_async(dispatch_get_main_queue(), ^{
+            [self.bsdCache removeAllObjects];
             [self setControlsBusy:NO];
             [self refreshControllers];
             self.statusLabel.stringValue = ok
@@ -1485,11 +1628,160 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
 }
 #pragma mark - Double-Click Inspector
 
+- (NSData *)sendSCSICDB10:(uint8_t *)cdb length:(uint8_t)cdbLen onDevIf:(SCSITaskDeviceInterface **)devIf {
+    SCSITaskInterface **task = (*devIf)->CreateSCSITask(devIf);
+    if (!task) return nil;
+    uint8_t buf[256] = {0};
+    IOVirtualRange rng = { (IOVirtualAddress)buf, sizeof(buf) };
+    SCSITaskStatus st = kSCSITaskStatus_No_Status;
+    SCSI_Sense_Data sense = {0};
+    UInt64 trans = 0;
+    (*task)->SetCommandDescriptorBlock(task, cdb, cdbLen);
+    (*task)->SetScatterGatherEntries(task, &rng, 1, sizeof(buf), kSCSIDataTransfer_FromTargetToInitiator);
+    (*task)->SetTimeoutDuration(task, 5000);
+    IOReturn kr = (*task)->ExecuteTaskSync(task, &sense, &st, &trans);
+    (*task)->Release(task);
+    if (kr == kIOReturnSuccess && st == kSCSITaskStatus_GOOD && trans > 0) {
+        return [NSData dataWithBytes:buf length:(NSUInteger)MIN(trans, (UInt64)sizeof(buf))];
+    }
+    return nil;
+}
+
+- (NSString *)querySCSISmartSummaryForBSD:(NSString *)wholeBSD {
+    if (wholeBSD.length == 0) return @"";
+    IOCFPlugInInterface **plugIn = NULL;
+    SCSITaskDeviceInterface **devIf = NULL;
+    if (![self openSCSITaskDeviceForBSD:wholeBSD outPlugIn:&plugIn outDevIf:&devIf]) {
+        return [NSString stringWithFormat:@"\n\n── SCSI S.M.A.R.T. ──\n%@",
+                [self tr:@"Nicht verfügbar (Pass-Through Kext in Einstellungen prüfen)" en:@"Unavailable (check Pass-Through Kext in Preferences)"]];
+    }
+
+    NSString *smartStatus = [self tr:@"Nicht unterstützt" en:@"Not supported"];
+    NSString *tempStr = @"—";
+    NSString *cyclesStr = @"—";
+    NSString *powerOnStr = @"—";
+    NSString *glistStr = @"—";
+
+    if ((*devIf)->ObtainExclusiveAccess(devIf) == kIOReturnSuccess) {
+        // 1) LOG SENSE Page 0x2F: Informational Exceptions (SCSI S.M.A.R.T.)
+        uint8_t cdb2F[10] = {0x4D, 0x00, 0x40 | 0x2F, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00};
+        NSData *d2F = [self sendSCSICDB10:cdb2F length:10 onDevIf:devIf];
+        if (d2F.length >= 8) {
+            const uint8_t *b = d2F.bytes;
+            uint16_t pageLen = (b[2] << 8) | b[3];
+            if (pageLen >= 4 && d2F.length >= 8) {
+                uint8_t asc = b[8];
+                uint8_t ascq = (d2F.length >= 9) ? b[9] : 0;
+                if (asc == 0x00 && ascq == 0x00) {
+                    smartStatus = [self tr:@"✅ OK (Keine Fehler)" en:@"✅ OK (No errors)"];
+                } else {
+                    smartStatus = [NSString stringWithFormat:[self tr:@"⚠️ WARNUNG (ASC=0x%02X, ASCQ=0x%02X)" en:@"⚠️ WARNING (ASC=0x%02X, ASCQ=0x%02X)"], asc, ascq];
+                }
+                if (d2F.length >= 10 && b[9] > 0 && b[9] < 120 && asc == 0x00) {
+                    tempStr = [NSString stringWithFormat:@"%u °C", b[9]];
+                }
+            }
+        }
+
+        // 2) LOG SENSE Page 0x0D: Temperature
+        uint8_t cdb0D[10] = {0x4D, 0x00, 0x40 | 0x0D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00};
+        NSData *d0D = [self sendSCSICDB10:cdb0D length:10 onDevIf:devIf];
+        if (d0D.length >= 10) {
+            const uint8_t *b = d0D.bytes;
+            uint16_t pageLen = (b[2] << 8) | b[3];
+            NSUInteger pos = 4;
+            int curT = -1, refT = -1;
+            while (pos + 4 <= MIN(d0D.length, (NSUInteger)(4 + pageLen))) {
+                uint16_t pCode = (b[pos] << 8) | b[pos + 1];
+                uint8_t pLen = b[pos + 3];
+                if (pos + 4 + pLen <= d0D.length && pLen >= 2) {
+                    if (pCode == 0x0000 && b[pos + 5] < 120) curT = b[pos + 5];
+                    if (pCode == 0x0001 && b[pos + 5] < 150) refT = b[pos + 5];
+                }
+                pos += 4 + pLen;
+            }
+            if (curT >= 0) {
+                tempStr = (refT > 0)
+                    ? [NSString stringWithFormat:@"%d °C (Max %d °C)", curT, refT]
+                    : [NSString stringWithFormat:@"%d °C", curT];
+            }
+        }
+
+        // 3) LOG SENSE Page 0x0E: Start-Stop Cycle Counter
+        uint8_t cdb0E[10] = {0x4D, 0x00, 0x40 | 0x0E, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00};
+        NSData *d0E = [self sendSCSICDB10:cdb0E length:10 onDevIf:devIf];
+        if (d0E.length >= 12) {
+            const uint8_t *b = d0E.bytes;
+            uint16_t pageLen = (b[2] << 8) | b[3];
+            NSUInteger pos = 4;
+            uint32_t specCycles = 0, accCycles = 0;
+            BOOL hasAcc = NO;
+            while (pos + 4 <= MIN(d0E.length, (NSUInteger)(4 + pageLen))) {
+                uint16_t pCode = (b[pos] << 8) | b[pos + 1];
+                uint8_t pLen = b[pos + 3];
+                if (pos + 4 + pLen <= d0E.length && pLen >= 4) {
+                    uint32_t val = (b[pos + 4] << 24) | (b[pos + 5] << 16) | (b[pos + 6] << 8) | b[pos + 7];
+                    if (pCode == 0x0003) specCycles = val;
+                    if (pCode == 0x0004) { accCycles = val; hasAcc = YES; }
+                }
+                pos += 4 + pLen;
+            }
+            if (hasAcc) {
+                cyclesStr = (specCycles > 0)
+                    ? [NSString stringWithFormat:@"%u / %u", accCycles, specCycles]
+                    : [NSString stringWithFormat:@"%u", accCycles];
+            }
+        }
+
+        // 3b) LOG SENSE Page 0x15 (0x55): Background Scan / Power-On Minutes
+        uint8_t cdb15[10] = {0x4D, 0x00, 0x40 | 0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00};
+        NSData *d15 = [self sendSCSICDB10:cdb15 length:10 onDevIf:devIf];
+        if (d15.length >= 16) {
+            const uint8_t *b = d15.bytes;
+            uint32_t pom = ((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) | (uint32_t)b[15];
+            if (pom > 0 && pom < 50000000) {
+                powerOnStr = [NSString stringWithFormat:@"%u h (%u min)", pom / 60, pom];
+            }
+        }
+
+        // 4) READ DEFECT DATA (10) CDB 0x37: Grown Defects (G-List)
+        uint8_t cdb37[10] = {0x37, 0x00, 0x08 | 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00};
+        NSData *d37 = [self sendSCSICDB10:cdb37 length:10 onDevIf:devIf];
+        if (d37.length >= 4) {
+            const uint8_t *b = d37.bytes;
+            uint16_t listLen = (b[2] << 8) | b[3];
+            glistStr = [NSString stringWithFormat:[self tr:@"%u Sektoren" en:@"%u sectors"], listLen / 4];
+        }
+
+        (*devIf)->ReleaseExclusiveAccess(devIf);
+    } else {
+        smartStatus = [self tr:@"Volume gemountet (für S.M.A.R.T. kurz Unmount klicken)" en:@"Volume mounted (click Unmount briefly for S.M.A.R.T.)"];
+    }
+
+    (*devIf)->Release(devIf);
+    (*plugIn)->Stop(plugIn);
+    (*plugIn)->Release(plugIn);
+
+    return [NSString stringWithFormat:
+        @"\n\n── SCSI S.M.A.R.T. & Diagnose ──\n"
+        @"S.M.A.R.T. Status: %@\n"
+        @"%@: %@\n"
+        @"%@: %@\n"
+        @"%@: %@\n"
+        @"G-List (Grown Defects): %@",
+        smartStatus,
+        [self tr:@"Temperatur" en:@"Temperature"], tempStr,
+        [self tr:@"Start/Stop-Zyklen" en:@"Start/Stop Cycles"], cyclesStr,
+        [self tr:@"Betriebszeit" en:@"Power-On Time"], powerOnStr,
+        glistStr];
+}
+
 - (void)showDeviceInspector:(id)sender {
     NSDictionary *dev = [self selectedItemDict];
     if (!dev) return;
 
     NSString *bsd = dev[@"bsdName"];
+    NSString *wholeBSD = dev[@"wholeBSD"] ?: bsd;
     NSString *writableStr = @"—";
     if (bsd.length > 0) {
         DASessionRef sess = DASessionCreate(kCFAllocatorDefault);
@@ -1509,6 +1801,10 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         }
     }
 
+    NSString *smartInfo = (![dev[@"isInitiator"] boolValue] && ![dev[@"isPartition"] boolValue])
+        ? [self querySCSISmartSummaryForBSD:wholeBSD]
+        : @"";
+
     NSAlert *info = [[NSAlert alloc] init];
     info.messageText = [NSString stringWithFormat:@"%@ %@ (%@)", dev[@"vendor"], dev[@"model"], dev[@"id"]];
     info.informativeText = [NSString stringWithFormat:
@@ -1518,14 +1814,15 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         @"%@: %@\n"
         @"%@: %@\n"
         @"%@: %@\n"
-        @"%@: %@",
+        @"%@: %@%@",
         [self tr:@"Hersteller / Inhalt" en:@"Vendor / Content"], dev[@"vendor"],
         [self tr:@"Modell / Volume" en:@"Model / Volume"], dev[@"model"],
         [self tr:@"Revision" en:@"Revision"], dev[@"rev"],
         [self tr:@"Typ" en:@"Type"], dev[@"type"],
         [self tr:@"BSD-Gerät" en:@"BSD Device"], bsd ?: @"—",
         [self tr:@"Beschreibbar" en:@"Writable"], writableStr,
-        [self tr:@"Kapazität / Details" en:@"Capacity / Details"], dev[@"detail"] ?: @"—"
+        [self tr:@"Kapazität / Details" en:@"Capacity / Details"], dev[@"detail"] ?: @"—",
+        smartInfo
     ];
     [info addButtonWithTitle:@"OK"];
     [info runModal];
@@ -1853,23 +2150,6 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
                                 }
                             }
                         }
-                        if ([mState isEqualToString:@"○"]) {
-                            for (NSURL *u in [[NSFileManager defaultManager] mountedVolumeURLsIncludingResourceValuesForKeys:nil options:0]) {
-                                DASessionRef s2 = DASessionCreate(kCFAllocatorDefault);
-                                if (s2) {
-                                    DADiskRef d2 = DADiskCreateFromVolumePath(kCFAllocatorDefault, s2, (__bridge CFURLRef)u);
-                                    if (d2) {
-                                        const char *bn = DADiskGetBSDName(d2);
-                                        if (bn && [[NSString stringWithUTF8String:bn] isEqualToString:pBSD]) {
-                                            mState = @"●";
-                                            if (vName.length == 0) vName = [u.path lastPathComponent];
-                                        }
-                                        CFRelease(d2);
-                                    }
-                                    CFRelease(s2);
-                                }
-                            }
-                        }
 
                         NSString *pSz = [NSByteCountFormatter stringFromByteCount:[sz unsignedLongLongValue] countStyle:NSByteCountFormatterCountStyleDecimal];
                         [parts addObject:@{
@@ -1983,40 +2263,45 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
 - (void)showPreferencesWindow:(id)sender {
     if (self.prefsWindow) { [self.prefsWindow close]; self.prefsWindow = nil; }
 
-    self.prefsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 325)
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    BOOL useSMTP = [ud boolForKey:@"MailUseSMTP"];
+    CGFloat winH = useSMTP ? 600 : 485;
+
+    self.prefsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, winH)
                                                    styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                                                      backing:NSBackingStoreBuffered defer:NO];
     self.prefsWindow.releasedWhenClosed = NO;
     self.prefsWindow.title = [self tr:@"Einstellungen — SCSI-Hasi" en:@"Preferences — SCSI-Hasi"];
     [self.prefsWindow center];
     NSView *v = self.prefsWindow.contentView;
+    CGFloat dy = winH - 325.0;
 
     NSTextField *hdr = [NSTextField labelWithString:[self tr:@"Start- & Anzeigemodus:" en:@"Startup & Display Mode:"]];
     hdr.font = [NSFont boldSystemFontOfSize:13];
-    hdr.frame = NSMakeRect(20, 282, 440, 22);
+    hdr.frame = NSMakeRect(20, 282 + dy, 440, 22);
     [v addSubview:hdr];
 
     NSButton *dockRadio = [NSButton radioButtonWithTitle:[self tr:@"Eigenständige App (Dock & Hauptfenster)" en:@"Standalone App (Dock & Main Window)"]
                                                   target:self action:@selector(modeRadioChanged:)];
-    dockRadio.tag = 0; dockRadio.frame = NSMakeRect(24, 250, 430, 22);
+    dockRadio.tag = 0; dockRadio.frame = NSMakeRect(24, 250 + dy, 430, 22);
     dockRadio.state = !self.menuBarMode ? NSControlStateValueOn : NSControlStateValueOff;
     [v addSubview:dockRadio];
 
     NSButton *menuRadio = [NSButton radioButtonWithTitle:[self tr:@"Menüleisten-App (Oben in der Finder-Leiste einnisten)" en:@"Menu Bar App (Reside in top macOS Menu Bar)"]
                                                   target:self action:@selector(modeRadioChanged:)];
-    menuRadio.tag = 1; menuRadio.frame = NSMakeRect(24, 222, 430, 22);
+    menuRadio.tag = 1; menuRadio.frame = NSMakeRect(24, 222 + dy, 430, 22);
     menuRadio.state = self.menuBarMode ? NSControlStateValueOn : NSControlStateValueOff;
     [v addSubview:menuRadio];
 
     NSButton *loginCheck = [NSButton checkboxWithTitle:[self tr:@"SCSI-Hasi automatisch bei der Anmeldung starten" en:@"Launch SCSI-Hasi automatically at login"]
                                                 target:self action:@selector(loginItemChanged:)];
-    loginCheck.frame = NSMakeRect(24, 188, 430, 22);
+    loginCheck.frame = NSMakeRect(24, 188 + dy, 430, 22);
     loginCheck.state = [[NSUserDefaults standardUserDefaults] boolForKey:@"LaunchAtLogin"] ? NSControlStateValueOn : NSControlStateValueOff;
     [v addSubview:loginCheck];
 
     NSTextField *ptHdr = [NSTextField labelWithString:[self tr:@"Raw SCSI Pass-Through (Direct CDB auf Festplatten/SyQuest):" en:@"Raw SCSI Pass-Through (Direct CDB on Disks/SyQuest):"]];
     ptHdr.font = [NSFont boldSystemFontOfSize:13];
-    ptHdr.frame = NSMakeRect(20, 146, 440, 22);
+    ptHdr.frame = NSMakeRect(20, 146 + dy, 440, 22);
     [v addSubview:ptHdr];
 
     BOOL installed = [self isRawPassthroughInstalled];
@@ -2024,20 +2309,262 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         ? [self tr:@"✅ Raw Pass-Through Kext aktiv (Neu installieren)" en:@"✅ Raw Pass-Through Kext Active (Reinstall)"]
         : [self tr:@"🔓 Raw SCSI Pass-Through aktivieren (Codeless Kext)" en:@"🔓 Enable Raw SCSI Pass-Through (Codeless Kext)"]
                                          target:self action:@selector(installRawPassthroughKext:)];
-    ptBtn.frame = NSMakeRect(22, 112, 436, 30);
+    ptBtn.frame = NSMakeRect(22, 112 + dy, 436, 30);
     [v addSubview:ptBtn];
 
-    NSTextField *hint = [NSTextField labelWithString:[self tr:
-        @"Schaltet SCSITaskUserClient für Blockgeräte (Type 0x00) frei, um FORMAT UNIT (0x04), MODE SELECT (SWP-Unlock) & SyQuest-Eject direkt auszuführen."
-        en:
-        @"Unlocks SCSITaskUserClient for block devices (Type 0x00) to send FORMAT UNIT (0x04), MODE SELECT (SWP unlock) & SyQuest eject directly."]];
-    hint.font = [NSFont systemFontOfSize:11];
-    hint.textColor = [NSColor secondaryLabelColor];
-    hint.frame = NSMakeRect(24, 52, 432, 54);
-    [v addSubview:hint];
+    NSTextField *mailHdr = [NSTextField labelWithString:[self tr:@"E-Mail-Report bei Abschluss (LL-Format / Backup / Restore):" en:@"Email Report on Completion (LL-Format / Backup / Restore):"]];
+    mailHdr.font = [NSFont boldSystemFontOfSize:13];
+    mailHdr.frame = NSMakeRect(20, 74 + dy, 440, 22);
+    [v addSubview:mailHdr];
+
+    NSButton *mailEnableChk = [NSButton checkboxWithTitle:[self tr:@"E-Mail-Benachrichtigung aktivieren" en:@"Enable email notification"]
+                                                   target:self action:@selector(mailPrefChanged:)];
+    mailEnableChk.tag = 200;
+    mailEnableChk.frame = NSMakeRect(24, 48 + dy, 430, 22);
+    mailEnableChk.state = [ud boolForKey:@"MailEnabled"] ? NSControlStateValueOn : NSControlStateValueOff;
+    [v addSubview:mailEnableChk];
+
+    NSTextField *toLbl = [NSTextField labelWithString:[self tr:@"Empfänger-Adresse:" en:@"Recipient Address:"]];
+    toLbl.frame = NSMakeRect(24, 20 + dy, 135, 20);
+    [v addSubview:toLbl];
+
+    NSTextField *toFld = [[NSTextField alloc] initWithFrame:NSMakeRect(162, 18 + dy, 294, 22)];
+    toFld.tag = 201;
+    toFld.placeholderString = @"name@beispiel.de";
+    toFld.stringValue = [ud stringForKey:@"MailTo"] ?: @"";
+    [v addSubview:toFld];
+
+    NSButton *smtpChk = [NSButton checkboxWithTitle:[self tr:@"Eigener SMTP-Server (ohne Apple Mail — Passwort optional aus Schlüsselbund)" en:@"Custom SMTP Server (without Apple Mail — password optional from Keychain)"]
+                                             target:self action:@selector(toggleSMTPFields:)];
+    smtpChk.tag = 202;
+    smtpChk.frame = NSMakeRect(24, -10 + dy, 436, 22);
+    smtpChk.state = useSMTP ? NSControlStateValueOn : NSControlStateValueOff;
+    [v addSubview:smtpChk];
+
+    if (useSMTP) {
+        NSTextField *hLbl = [NSTextField labelWithString:@"SMTP Host:"];
+        hLbl.frame = NSMakeRect(24, 124, 135, 20);
+        [v addSubview:hLbl];
+        NSTextField *hFld = [[NSTextField alloc] initWithFrame:NSMakeRect(162, 122, 294, 22)];
+        hFld.tag = 203; hFld.placeholderString = @"smtp.web.de";
+        hFld.stringValue = [ud stringForKey:@"MailHost"] ?: @"";
+        [v addSubview:hFld];
+
+        NSTextField *pLbl = [NSTextField labelWithString:@"SMTP Port (587/465):"];
+        pLbl.frame = NSMakeRect(24, 96, 135, 20);
+        [v addSubview:pLbl];
+        NSTextField *pFld = [[NSTextField alloc] initWithFrame:NSMakeRect(162, 94, 294, 22)];
+        pFld.tag = 204; pFld.placeholderString = @"587";
+        NSInteger sp = [ud integerForKey:@"MailPort"];
+        pFld.stringValue = sp > 0 ? [NSString stringWithFormat:@"%ld", (long)sp] : @"587";
+        [v addSubview:pFld];
+
+        NSTextField *uLbl = [NSTextField labelWithString:[self tr:@"SMTP Benutzer:" en:@"SMTP User:"]];
+        uLbl.frame = NSMakeRect(24, 68, 135, 20);
+        [v addSubview:uLbl];
+        NSTextField *uFld = [[NSTextField alloc] initWithFrame:NSMakeRect(162, 66, 294, 22)];
+        uFld.tag = 205; uFld.placeholderString = @"name@beispiel.de";
+        uFld.stringValue = [ud stringForKey:@"MailUser"] ?: @"";
+        [v addSubview:uFld];
+
+        NSTextField *pwLbl = [NSTextField labelWithString:[self tr:@"SMTP Passwort (leer=Keychain):" en:@"SMTP Password (empty=Keychain):"]];
+        pwLbl.frame = NSMakeRect(24, 40, 185, 20);
+        [v addSubview:pwLbl];
+        NSSecureTextField *pwFld = [[NSSecureTextField alloc] initWithFrame:NSMakeRect(212, 38, 244, 22)];
+        pwFld.tag = 206;
+        pwFld.stringValue = [ud stringForKey:@"MailPass"] ?: @"";
+        [v addSubview:pwFld];
+    }
+
+    NSButton *testBtn = [NSButton buttonWithTitle:[self tr:@"✉️ Test-E-Mail senden" en:@"✉️ Send Test Email"]
+                                           target:self action:@selector(testMailSettingsAction:)];
+    testBtn.frame = NSMakeRect(24, 10, 190, 26);
+    [v addSubview:testBtn];
+
+    NSButton *saveBtn = [NSButton buttonWithTitle:[self tr:@"💾 Speichern" en:@"💾 Save"]
+                                           target:self action:@selector(saveMailSettingsAction:)];
+    saveBtn.frame = NSMakeRect(316, 10, 140, 26);
+    saveBtn.keyEquivalent = @"\r";
+    [v addSubview:saveBtn];
 
     [self.prefsWindow makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)collectMailFieldsFromPrefs {
+    if (!self.prefsWindow) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    for (NSView *sub in self.prefsWindow.contentView.subviews) {
+        if (sub.tag == 200 && [sub isKindOfClass:[NSButton class]]) {
+            [ud setBool:(((NSButton *)sub).state == NSControlStateValueOn) forKey:@"MailEnabled"];
+        } else if (sub.tag == 202 && [sub isKindOfClass:[NSButton class]]) {
+            [ud setBool:(((NSButton *)sub).state == NSControlStateValueOn) forKey:@"MailUseSMTP"];
+        } else if (sub.tag == 201 && [sub isKindOfClass:[NSTextField class]]) {
+            [ud setObject:((NSTextField *)sub).stringValue forKey:@"MailTo"];
+        } else if (sub.tag == 203 && [sub isKindOfClass:[NSTextField class]]) {
+            [ud setObject:((NSTextField *)sub).stringValue forKey:@"MailHost"];
+        } else if (sub.tag == 204 && [sub isKindOfClass:[NSTextField class]]) {
+            [ud setInteger:[((NSTextField *)sub).stringValue integerValue] forKey:@"MailPort"];
+        } else if (sub.tag == 205 && [sub isKindOfClass:[NSTextField class]]) {
+            [ud setObject:((NSTextField *)sub).stringValue forKey:@"MailUser"];
+        } else if (sub.tag == 206 && [sub isKindOfClass:[NSTextField class]]) {
+            [ud setObject:((NSTextField *)sub).stringValue forKey:@"MailPass"];
+        }
+    }
+    [ud synchronize];
+}
+
+- (void)mailPrefChanged:(NSButton *)sender {
+    [self collectMailFieldsFromPrefs];
+}
+
+- (void)toggleSMTPFields:(NSButton *)sender {
+    [self collectMailFieldsFromPrefs];
+    [self showPreferencesWindow:nil];
+}
+
+- (void)saveMailSettingsAction:(id)sender {
+    [self collectMailFieldsFromPrefs];
+    self.statusLabel.stringValue = [self tr:@"E-Mail-Einstellungen gespeichert." en:@"Email settings saved."];
+}
+
+- (void)testMailSettingsAction:(NSButton *)sender {
+    [self collectMailFieldsFromPrefs];
+    sender.enabled = NO;
+    NSString *hostName = [[NSHost currentHost] localizedName] ?: @"Mac";
+    NSString *body = [NSString stringWithFormat:
+        @"Hallo Tom, dies ist eine Test-Nachricht von SCSI-Hasi (macOS — %@)!\n"
+        @"Wenn du diese Mail liest, funktioniert der E-Mail-Report einwandfrei.", hostName];
+    [self sendReportEmailWithSubject:[NSString stringWithFormat:@"[SCSI-Hasi] Test-Report (%@)", hostName]
+                                body:body
+                          completion:^(BOOL ok, NSString *info) {
+        sender.enabled = YES;
+        NSAlert *a = [[NSAlert alloc] init];
+        a.messageText = ok ? [self tr:@"Test-E-Mail erfolgreich gesendet!" en:@"Test email sent successfully!"]
+                           : [self tr:@"E-Mail-Versand fehlgeschlagen" en:@"Email sending failed"];
+        a.informativeText = ok ? [self tr:@"Prüfe gleich deinen Posteingang." en:@"Check your inbox shortly."] : info;
+        [a addButtonWithTitle:@"OK"];
+        [a runModal];
+    }];
+}
+
+- (void)notifyJobDone:(NSString *)jobName device:(NSString *)devInfo result:(NSString *)resText elapsed:(NSTimeInterval)sec {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (![ud boolForKey:@"MailEnabled"]) return;
+    NSString *hostName = [[NSHost currentHost] localizedName] ?: @"Mac";
+    NSString *subj = [NSString stringWithFormat:@"[SCSI-Hasi] %@: %@", jobName, devInfo];
+    NSString *body = [NSString stringWithFormat:
+        @"SCSI-Hasi Report (macOS — %@)\n"
+        @"========================================\n"
+        @"Aufgabe / Task : %@\n"
+        @"Gerät / Device : %@\n"
+        @"Dauer / Time   : %.0f s (%.1f min)\n"
+        @"Ergebnis       : %@\n",
+        hostName, jobName, devInfo, sec, sec / 60.0, resText];
+    [self sendReportEmailWithSubject:subj body:body completion:nil];
+}
+
+- (void)sendReportEmailWithSubject:(NSString *)subject body:(NSString *)body completion:(void (^)(BOOL ok, NSString *info))completion {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    NSString *toAddr = [[ud stringForKey:@"MailTo"] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (toAddr.length == 0) {
+        if (completion) completion(NO, [self tr:@"Keine Empfänger-Adresse eingetragen." en:@"No recipient email configured."]);
+        return;
+    }
+
+    BOOL useSMTP = [ud boolForKey:@"MailUseSMTP"];
+    NSString *host = [[ud stringForKey:@"MailHost"] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSInteger port = [ud integerForKey:@"MailPort"] ?: 587;
+    NSString *user = [[ud stringForKey:@"MailUser"] ?: @"" stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString *pass = [ud stringForKey:@"MailPass"] ?: @"";
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        if (!useSMTP || host.length == 0) {
+            NSString *escSubj = [[subject stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+            NSString *escBody = [[body stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+            NSString *escTo   = [[toAddr stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+
+            NSString *asSrc = [NSString stringWithFormat:
+                @"tell application \"Mail\"\n"
+                @"    set newMsg to make new outgoing message with properties {subject:\"%@\", content:\"%@\" & return, visible:false}\n"
+                @"    tell newMsg\n"
+                @"        make new to recipient at end of to recipients with properties {address:\"%@\"}\n"
+                @"        send\n"
+                @"    end tell\n"
+                @"end tell", escSubj, escBody, escTo];
+
+            NSDictionary *err = nil;
+            NSAppleScript *as = [[NSAppleScript alloc] initWithSource:asSrc];
+            NSAppleEventDescriptor *res = [as executeAndReturnError:&err];
+            BOOL ok = (res != nil && !err);
+            NSInteger errCode = [err[NSAppleScriptErrorNumber] integerValue];
+            __block NSString *errMsg = err[NSAppleScriptErrorMessage] ?: @"OK";
+
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!ok && errCode == -1743) {
+                    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"]];
+                    errMsg = [self tr:@"Bitte in Systemeinstellungen → Datenschutz & Sicherheit → Automation den Haken bei SCSI-Hasi → Mail setzen!"
+                                      en:@"Please enable SCSI-Hasi → Mail in System Settings → Privacy & Security → Automation!"];
+                }
+                if (completion) completion(ok, ok ? @"OK" : errMsg);
+            });
+            return;
+        }
+
+        NSDictionary *payload = @{
+            @"to": toAddr, @"host": host, @"port": @(port),
+            @"user": user, @"pass": pass, @"subject": subject, @"body": body
+        };
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        [jsonData writeToFile:@"/tmp/scsi_hasi_mail.json" atomically:YES];
+
+        NSString *py =
+            @"import json, smtplib, ssl, socket, subprocess\n"
+            @"from email.message import EmailMessage\n"
+            @"cfg = json.load(open('/tmp/scsi_hasi_mail.json'))\n"
+            @"host = cfg['host'].strip()\n"
+            @"port = int(cfg['port'] or 587)\n"
+            @"user = cfg['user'].strip() or cfg['to'].strip()\n"
+            @"pw = cfg['pass']\n"
+            @"if not pw and host:\n"
+            @"    r = subprocess.run(['security', 'find-internet-password', '-s', host, '-w'], capture_output=True, text=True)\n"
+            @"    if r.returncode == 0: pw = r.stdout.strip()\n"
+            @"msg = EmailMessage()\n"
+            @"msg['Subject'] = cfg['subject']\n"
+            @"msg['From'] = user or f'scsi-hasi@{socket.gethostname()}'\n"
+            @"msg['To'] = cfg['to']\n"
+            @"msg.set_content(cfg['body'])\n"
+            @"ctx = ssl.create_default_context()\n"
+            @"if port == 465:\n"
+            @"    with smtplib.SMTP_SSL(host, port, timeout=20, context=ctx) as s:\n"
+            @"        if user and pw: s.login(user, pw)\n"
+            @"        s.send_message(msg)\n"
+            @"else:\n"
+            @"    with smtplib.SMTP(host, port, timeout=20) as s:\n"
+            @"        s.ehlo(); s.starttls(context=ctx); s.ehlo()\n"
+            @"        if user and pw: s.login(user, pw)\n"
+            @"        s.send_message(msg)\n"
+            @"print('OK')\n";
+        [py writeToFile:@"/tmp/scsi_hasi_mail.py" atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+        NSTask *t = [[NSTask alloc] init];
+        t.launchPath = @"/usr/bin/python3";
+        t.arguments = @[@"/tmp/scsi_hasi_mail.py"];
+        NSPipe *p = [NSPipe pipe];
+        t.standardOutput = p;
+        t.standardError = p;
+        [t launch];
+        [t waitUntilExit];
+        NSString *out = [[NSString alloc] initWithData:[[p fileHandleForReading] readDataToEndOfFile] encoding:NSUTF8StringEncoding] ?: @"";
+        [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/scsi_hasi_mail.json" error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:@"/tmp/scsi_hasi_mail.py" error:nil];
+
+        BOOL ok = (t.terminationStatus == 0);
+        NSString *lastLine = [[out componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"length > 0"]].lastObject ?: @"OK";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (completion) completion(ok, ok ? @"OK" : lastLine);
+        });
+    });
 }
 
 - (void)installRawPassthroughKext:(id)sender {

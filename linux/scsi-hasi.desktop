@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SCSI-Hasi
+GenericName=Universal SCSI Bus Manager
+Comment=Manage parallel SCSI, SAS, USB-SCSI and BlueSCSI .hda disk images
+Exec=/usr/local/bin/scsi-hasi
+Icon=scsi-hasi
+Terminal=false
+Categories=System;Utility;HardwareSettings;
+StartupWMClass=Tk
