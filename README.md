@@ -40,14 +40,8 @@
 
 ---
 
-## 📦 Ready-to-Run Download (Releases)
-Don't want to compile from source? Grab the pre-built macOS Universal binary directly from the [**Releases**](../../releases) page:
-* **macOS (Universal Intel & Apple Silicon):** `SCSI-Hasi-macOS-Universal.zip`
-  * *Gatekeeper Note:* Because this free open-source build is not notarized with a paid Apple Developer ID, macOS may show *"App is damaged / unidentified developer"* on first launch. Simply run once in Terminal:
-    ```bash
-    xattr -cr /Applications/SCSI-Hasi.app
-    ```
-    or right-click `SCSI-Hasi.app` → **Open**.
+## 📦 Pre-Built Packages
+Pre-built packages for macOS, Windows, and Linux are available in the **Releases** section of this GitHub repository, or you can compile directly from the included source code below.
 
 ---
 
