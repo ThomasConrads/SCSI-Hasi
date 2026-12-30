@@ -16,7 +16,7 @@
 * **Universal Bus Discovery:** Detects parallel SCSI HBAs (`IOSCSIParallelInterfaceController` — ATTO ExpressPCI UL4/UL5, Adaptec, LSI/Symbios) as well as SAS, FireWire-SBP2, and USB-to-SCSI bridges (`IOSCSIPeripheralDeviceNub`).
 * **ATTO UL4/UL5 Hot-Plug Rescan & Reset:** Cleanly unmounts active volumes and uses native IOKit probe bitmasks (`0xFF7F0001` / `0xFF7F0002`) to scan and reset SCSI targets without rebooting.
 * **Expandable Partition Tree & Inspector:** Displays whole disks (`diskX`) alongside all child partitions (`diskXsY`), volume names, mount status, and sizes — double-click any device to inspect SCSI Inquiry details and hardware write-protect status.
-* **Mount, Unmount & SyQuest/HDD Eject / Spin-Down:** Sends `diskutil eject` plus native SCSI `START STOP UNIT` (`CDB 0x1B`) to eject SyQuest/Zip/Jaz cartridges (`LoEj=1`) or spin down noisy enterprise hard drives (`Start=0`).
+* **Mount, Unmount & SyQuest/HDD Eject / Spin-Down:** Sends `diskutil eject` plus native SCSI `START STOP UNIT` (`CDB 0x1B`) to eject SyQuest/Zip/Jaz/MO/CD cartridges (`LoEj=1`) or spin down enterprise hard drives (`Start=0`).
 * **Partition & Format (with FWB Desktop Volume Icon Picker):** Supports **Apple Partition Map (APM)**, **GUID (GPT)**, and **MBR** with **HFS+**, **JHFS+**, **APFS**, **FAT32**, **ExFAT**, and optional Linux filesystems (`ext2/3/4`, `reiserfs`, `xfs`, `btrfs` via Homebrew `mkfs.*`). Choose an FWB-style desktop icon (SCSI-Hasi Bunny, Classic SCSI HDD, SyQuest/Zip cartridge, CD-ROM/MO, Standard macOS, or custom `.icns`/image) right inside the dialog.
 * **Low-Level Format (`0x00` & `0x04`) + Universal Raw SCSI Pass-Through:** Byte-accurate sector zero-fill (`0–100%` live progress), hardware SCSI `FORMAT UNIT` (`CDB 0x04` with rotating `[| / - \]` spinner), and `MODE SELECT` (`CDB 0x15`) to clear software write-protect (`SWP`) bits via a one-click Codeless Kext in *Preferences (`⌘,`)*.
 * **1:1 Raw Backup (`.img`), Restore (`.img` / `.hda`) & Speed Benchmark:** Creates and restores bit-exact raw disk images (ideal for **BlueSCSI / ZuluSCSI / RaSCSI** SD-card images) with live `0–100%` progress and measures sequential read throughput in `MB/s` with automatic SCSI bus speed classification.
@@ -32,7 +32,7 @@
 * **Universelle SCSI- & SAS-Erkennung:** Unterstützt parallele SCSI-Controller (ATTO UL4/UL5, Adaptec, LSI/Symbios) sowie SAS-, FireWire- und USB-to-SCSI-Adapter.
 * **ATTO UL4/UL5 Hot-Plug-Scan & Reset:** Meldet gemountete Volumes sauber ab, scannt und resettet SCSI-Busse im laufenden Betrieb ohne Neustart.
 * **Aufklappbarer Partitionsbaum & Detail-Inspektor:** Zeigt Laufwerke (`diskX`) inklusive aller Partitionen (`diskXsY`), Volumennamen, Mount-Status und Schreibschutz-Status per Doppelklick.
-* **Mount, Unmount & Eject / Spin-Down:** Wirft SyQuest/Zip/Jaz-Wechselmedien motorisiert aus (`SCSI START STOP UNIT 0x1B, LoEj=1`) und fährt Festplatten-Spindeln leise herunter (`Start=0`).
+* **Mount, Unmount & Eject / Spin-Down:** Wirft SyQuest/Zip/Jaz/MO/CD-Wechselmedien motorisiert aus (`SCSI START STOP UNIT 0x1B, LoEj=1`) und fährt Festplatten-Spindeln leise herunter (`Start=0`).
 * **Partitionieren & Formatieren (inkl. FWB-Desktop-Icon-Auswahl):** Unterstützt **Apple Partition Map (APM)**, **GUID (GPT)** und **MBR** mit **HFS+**, **JHFS+**, **APFS**, **FAT32**, **ExFAT** sowie Linux-Dateisystemen (`ext2/3/4`, `reiserfs`, `xfs`, `btrfs` über Homebrew). Wähle direkt im Dialog ein FWB-Desktop-Icon (SCSI-Hasi Bunny, Classic-SCSI-HDD, SyQuest/Zip-Cartridge, CD-ROM/MO, Standard-macOS oder eigenes `.icns`/Bild).
 * **Low-Level-Format (`0x00` & `0x04`) + Raw SCSI Pass-Through:** Byte-genaues Nullen (`0–100 %` Live-Fortschritt), hardwareseitiges `SCSI FORMAT UNIT (0x04)` mit drehendem `[| / - \]`-Spinner und `MODE SELECT (0x15)` zum Löschen von `SWP`-Schreibschutz-Bits (über 1-Klick-Codeless-Kext in den *Einstellungen `⌘,`*).
 * **1:1-Image-Backup (`.img`), Restore (`.img` / `.hda`) & Speed-Test (`MB/s`):** Bitgenaue Raw-Images für **BlueSCSI / ZuluSCSI / RaSCSI** und Emulatoren mit Live-`0–100 %`-Anzeige sowie Geschwindigkeitsmessung inkl. SCSI-Bus-Klasse.
@@ -71,8 +71,8 @@ Don't want to compile from source? Grab the pre-built macOS Universal binary dir
 ## 🗺️ Roadmap: Cross-Platform Ports
 Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, `FORMAT UNIT`, `MODE SELECT`) are standardized across operating systems, native ports sharing the same UI layout, icons, bilingual interface, and Monty Python Easter egg are planned in this repository:
 * **`/macos`** — Native Cocoa / Objective-C / IOKit *(Available now — v1.0)*
-* **`/windows`** — Native Win32 (`IOCTL_SCSI_PASS_THROUGH_DIRECT`, Windows XP x86 & Win 7/10/11 x64) *(Coming soon)*
-* **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`) *(Coming soon)*
+* **`/windows`** — Native Win32 (`IOCTL_SCSI_PASS_THROUGH_DIRECT`, Windows XP x86 & Win 7/10/11 x64) *(Available now — v1.0)*
+* **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`) *(Available now — v1.0)*
 
 ---
 

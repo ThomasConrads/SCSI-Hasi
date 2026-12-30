@@ -642,7 +642,6 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
 
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setControlsBusy:NO];
-            [self refreshControllers];
             self.statusLabel.stringValue = [NSString stringWithFormat:[self tr:@"%@ abgemeldet & Spindel gestoppt (Spin-Down / Eject OK)."
                                                                             en:@"%@ unmounted & spun down (Spin-Down / Eject OK)."], wholeBSD];
         });
@@ -802,9 +801,9 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
 
     if ([alert runModal] == NSAlertFirstButtonReturn) {
         [self selectCustomVolumeIconForTag:iconPopup.indexOfSelectedItem];
-        NSString *scheme = @"APMFormat";
-        if (schemePopup.indexOfSelectedItem == 1) scheme = @"GPTFormat";
-        if (schemePopup.indexOfSelectedItem == 2) scheme = @"MBRFormat";
+        NSString *scheme = @"APM";
+        if (schemePopup.indexOfSelectedItem == 1) scheme = @"GPT";
+        if (schemePopup.indexOfSelectedItem == 2) scheme = @"MBR";
 
         NSString *fs = fsPopup.titleOfSelectedItem ?: @"HFS+";
         NSString *base = nameField.stringValue.length > 0 ? nameField.stringValue : @"SCSI_VOL";
@@ -813,7 +812,10 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         NSMutableArray *args = [@[@"partitionDisk", devPath, scheme] mutableCopy];
         NSInteger cnt = countPopup.indexOfSelectedItem + 1;
         if (cnt == 1) {
-            [args addObjectsFromArray:@[fs, base, @"100%"]];
+            NSString *eraseScheme = @"APMFormat";
+            if (schemePopup.indexOfSelectedItem == 1) eraseScheme = @"GPTFormat";
+            if (schemePopup.indexOfSelectedItem == 2) eraseScheme = @"MBRFormat";
+            args = [@[@"eraseDisk", fs, base, eraseScheme, devPath] mutableCopy];
         } else if (cnt == 2) {
             [args addObjectsFromArray:@[fs, [base stringByAppendingString:@"_1"], @"50%",
                                         fs, [base stringByAppendingString:@"_2"], @"50%"]];
@@ -844,7 +846,17 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
     alert.informativeText = [self tr:@"ALLE DATEN auf diesem Ziel werden gelöscht! Wähle Dateisystem, Volume-Icon und Namen:"
                                   en:@"ALL DATA on this target will be erased! Choose filesystem, volume icon and name:"];
 
-    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 94)];
+    BOOL isPart = [dev[@"isPartition"] boolValue];
+    NSView *accessory = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 360, 126)];
+    NSPopUpButton *schemePopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 96, 360, 26) pullsDown:NO];
+    [schemePopup addItemsWithTitles:@[
+        @"APMFormat — Apple Partition Map (Classic Mac OS 6–9)",
+        @"GPTFormat — GUID Partition Table (macOS Intel / ARM)",
+        @"MBRFormat — Master Boot Record (DOS / Windows / Linux)"
+    ]];
+    schemePopup.enabled = !isPart;
+    [accessory addSubview:schemePopup];
+
     NSPopUpButton *fsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 64, 360, 26) pullsDown:NO];
     [fsPopup addItemsWithTitles:[self supportedFilesystemMenuTitles]];
     [accessory addSubview:fsPopup];
@@ -865,15 +877,17 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
         [self selectCustomVolumeIconForTag:iconPopup.indexOfSelectedItem];
         NSString *volName = nameField.stringValue.length > 0 ? nameField.stringValue : @"SCSI_DISK";
         NSString *devPath = [NSString stringWithFormat:@"/dev/%@", bsdName];
-        BOOL isPart = [dev[@"isPartition"] boolValue];
         NSInteger idx = fsPopup.indexOfSelectedItem;
+        NSString *eraseScheme = @"APMFormat";
+        if (schemePopup.indexOfSelectedItem == 1) eraseScheme = @"GPTFormat";
+        if (schemePopup.indexOfSelectedItem == 2) eraseScheme = @"MBRFormat";
 
         if (idx <= 4) {
             NSArray *fsCodes = @[@"HFS+", @"JHFS+", @"APFS", @"MS-DOS", @"ExFAT"];
             NSString *fsArg = fsCodes[idx];
             NSArray *args = isPart
                 ? @[@"eraseVolume", fsArg, volName, devPath]
-                : @[@"eraseDisk", fsArg, volName, @"GPTFormat", devPath];
+                : @[@"eraseDisk", fsArg, volName, eraseScheme, devPath];
             [self runDiskutilArgs:args
                        statusBusy:[NSString stringWithFormat:[self tr:@"Formatiere %@ (%@)..." en:@"Formatting %@ (%@)..."], bsdName, fsArg]
                        statusDone:[self tr:@"Formatierung abgeschlossen." en:@"Format completed."]];
@@ -1349,7 +1363,7 @@ static void DiskAppearedCallback(DADiskRef disk, void *context) {
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSString *verb = args.firstObject ?: @"";
-        NSString *targetArg = args.lastObject ?: @"";
+        NSString *targetArg = ([verb isEqualToString:@"partitionDisk"] && args.count > 1) ? args[1] : (args.lastObject ?: @"");
         if (([verb isEqualToString:@"partitionDisk"] || [verb isEqualToString:@"eraseDisk"] || [verb isEqualToString:@"eraseVolume"]) && [targetArg hasPrefix:@"/dev/"]) {
             NSTask *um = [[NSTask alloc] init];
             um.launchPath = @"/usr/sbin/diskutil";
