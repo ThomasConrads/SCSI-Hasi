@@ -63,7 +63,7 @@ Pre-built packages for macOS and Windows are available in the **Releases** secti
 ---
 
 ## 🗺️ Roadmap: Cross-Platform Ports
-Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, `FORMAT UNIT`, `MODE SELECT`) are standardized across operating systems, native ports sharing the same UI layout, icons, bilingual interface, and Monty Python Easter egg are planned in this repository:
+Because SCSI Command Descriptor Blocks (CDBs like `INQUIRY`, `START STOP UNIT`, `FORMAT UNIT`, `MODE SELECT`) are standardized across operating systems, native ports sharing the same UI layout, icons, bilingual interface, and a Monty Python Easter egg is in this repository:
 * **`/macos`** — Native Cocoa / Objective-C / IOKit *(Available now — v1.0)*
 * **`/windows`** — Native Win32 (`IOCTL_SCSI_PASS_THROUGH_DIRECT`, Windows XP x86 & Win 7/10/11 x64) *(Available now — v1.0)*
 * **`/linux`** — Native C / GTK3 (`SG_IO` on `/dev/sgX` & `/sys/class/scsi_host`) *(Available now — v1.0)*
