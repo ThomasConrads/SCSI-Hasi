@@ -41,7 +41,7 @@
 ---
 
 ## 📦 Pre-Built Packages
-Pre-built packages for macOS, Windows, and Linux are available in the **Releases** section of this GitHub repository, or you can compile directly from the included source code below.
+Pre-built packages for macOS and Windows are available in the **Releases** section of this GitHub repository, or you can compile directly from the included source code below.
 
 ---
 
